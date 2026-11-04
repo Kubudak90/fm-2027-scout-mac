@@ -1,0 +1,18 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# macOS packaging & OS files
+.DS_Store
+build_macos/
+*.app/
+*.dmg
+*.icns
