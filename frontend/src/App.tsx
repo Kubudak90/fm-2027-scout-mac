@@ -31,6 +31,7 @@ const DEFAULT_FILTERS: SearchFilters = {
   max_injury_proneness: undefined,
   min_important_matches: undefined,
   min_professionalism: undefined,
+  injured_only: false,
   preset: undefined,
   sort_by: 'pa',
   sort_desc: true,
@@ -47,6 +48,7 @@ export const App: React.FC = () => {
   const [filters, setFilters] = useState<SearchFilters>(DEFAULT_FILTERS);
   const [selectedPlayer, setSelectedPlayer] = useState<PlayerDetail | null>(null);
   const [modalInitialMode, setModalInitialMode] = useState<ProjectionViewMode>('current');
+  const [modalOpenEditor, setModalOpenEditor] = useState<boolean>(false);
   const [activeMainTab, setActiveMainTab] = useState<'scout' | 'saves'>('scout');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [showOnlyShortlist, setShowOnlyShortlist] = useState<boolean>(false);
@@ -211,9 +213,14 @@ export const App: React.FC = () => {
   };
 
   // Load single player details
-  const handleSelectPlayer = async (uid: number, initialMode: ProjectionViewMode = 'current') => {
+  const handleSelectPlayer = async (
+    uid: number,
+    initialMode: ProjectionViewMode = 'current',
+    openEditor: boolean = false
+  ) => {
     try {
       setModalInitialMode(initialMode);
+      setModalOpenEditor(openEditor);
       const res = await fetch(`/api/players/${uid}`);
       if (res.ok) {
         const data = await res.json();
@@ -246,10 +253,20 @@ export const App: React.FC = () => {
     setFilters((prev) => ({ ...prev, page: 1 }));
   };
 
+  const handleSortChange = (field: string) => {
+    setFilters((prev) => {
+      if (prev.sort_by === field) {
+        return { ...prev, sort_desc: !prev.sort_desc, page: 1 };
+      }
+      const defaultDesc = field !== 'name' && field !== 'age';
+      return { ...prev, sort_by: field, sort_desc: defaultDesc, page: 1 };
+    });
+  };
+
   const effectiveLoading = isLoading || Boolean(status?.is_loading) || !status?.save_loaded;
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-[#0a0d14] text-slate-100 overflow-hidden font-sans">
+    <div className="flex flex-col h-screen w-screen turf text-slate-100 overflow-hidden font-sans">
       {/* Top Header */}
       <Header
         status={status}
@@ -263,6 +280,10 @@ export const App: React.FC = () => {
         onToggleShortlistOnly={() => {
           handleToggleShortlistOnly();
           setActiveMainTab('scout');
+        }}
+        onClubEdited={() => {
+          handleRefreshAll();
+          setSaveRevision((r) => r + 1);
         }}
         isLoading={effectiveLoading}
       />
@@ -299,6 +320,9 @@ export const App: React.FC = () => {
               page={filters.page}
               pageSize={filters.page_size}
               totalPages={totalPages}
+              sortBy={filters.sort_by}
+              sortDesc={filters.sort_desc}
+              onSortChange={handleSortChange}
               onPageChange={(page) => handleFiltersChange({ page })}
               onPageSizeChange={(page_size) => handleFiltersChange({ page_size, page: 1 })}
               onSelectPlayer={handleSelectPlayer}
@@ -315,9 +339,18 @@ export const App: React.FC = () => {
         <PlayerDetailModal
           player={selectedPlayer}
           initialViewMode={modalInitialMode}
-          onClose={() => setSelectedPlayer(null)}
+          initialOpenEditor={modalOpenEditor}
+          onClose={() => {
+            setSelectedPlayer(null);
+            setModalOpenEditor(false);
+          }}
           isShortlisted={isShortlisted(selectedPlayer.uid)}
           onToggleShortlist={() => toggleShortlist(selectedPlayer.uid)}
+          onPlayerUpdated={(updatedPlayer) => {
+            setSelectedPlayer(updatedPlayer);
+            handleRefreshAll();
+            setSaveRevision((r) => r + 1);
+          }}
         />
       )}
     </div>

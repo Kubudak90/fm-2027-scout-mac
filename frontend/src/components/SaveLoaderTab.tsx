@@ -146,7 +146,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0a0d14] p-6 select-none">
+    <div className="flex-1 overflow-y-auto p-6 select-none">
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Status Banner / Notification */}
         {actionMessage && (
@@ -179,11 +179,11 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
         )}
 
         {/* Active Save Overview Card */}
-        <div className="bg-gradient-to-br from-[#121826] via-[#0f1420] to-[#0d111a] border border-slate-800 rounded-2xl p-6 shadow-xl">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                   {status?.save_loaded ? '● Aktif Veritabanı' : 'Yükleniyor...'}
                 </span>
                 {saveInfo?.game && (
@@ -192,7 +192,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
                   </span>
                 )}
               </div>
-              <h2 className="text-xl font-black text-white tracking-wide pt-1">
+              <h2 className="text-xl font-bold text-white pt-1">
                 {saveInfo?.file_name || 'Henüz Kayıt Dosyası Yüklenmedi'}
               </h2>
               {saveInfo?.file_path && (
@@ -215,7 +215,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
               )}
               <button
                 onClick={onSwitchToScout}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-cyan-500/20 transition"
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-200 text-slate-950 text-xs font-bold shadow-lg transition"
               >
                 <span>Oyuncu Keşfine Geç</span>
                 <ArrowRight className="w-4 h-4" />
@@ -231,7 +231,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">Toplam Oyuncu</div>
-                <div className="text-lg font-black text-white">
+                <div className="text-lg font-bold text-white">
                   {status?.total_players ? status.total_players.toLocaleString() : '-'}
                 </div>
               </div>
@@ -243,7 +243,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">Toplam Kulüp</div>
-                <div className="text-lg font-black text-white">
+                <div className="text-lg font-bold text-white">
                   {saveInfo?.total_clubs ? saveInfo.total_clubs.toLocaleString() : '-'}
                 </div>
               </div>
@@ -255,7 +255,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
               </div>
               <div>
                 <div className="text-[11px] text-slate-400">Oyun İçi Tarih</div>
-                <div className="text-base font-black text-white font-mono">
+                <div className="text-base font-bold text-white font-mono">
                   {saveInfo?.game_date || '-'}
                 </div>
               </div>
@@ -284,7 +284,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
         {/* Load New Save File Options (Finder / Drag & Drop / Path) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Left: Native macOS Finder Picker & Custom Path */}
-          <div className="lg:col-span-6 bg-[#0f1420] border border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+          <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
             <div className="space-y-2">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <FolderOpen className="w-4 h-4 text-cyan-400" />
@@ -301,7 +301,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
               <button
                 onClick={handleBrowseFinderFile}
                 disabled={isLoading || Boolean(busyAction)}
-                className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow-lg shadow-cyan-600/20 transition disabled:opacity-50"
+                className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-200 text-slate-950 font-bold text-xs shadow-lg transition disabled:opacity-50"
               >
                 <FileSpreadsheet className="w-4 h-4" />
                 <span>Finder'dan .fm Dosyası Seç</span>
@@ -358,7 +358,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
             className={`lg:col-span-6 rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-all ${
               isDragging
                 ? 'border-cyan-400 bg-cyan-950/30'
-                : 'border-slate-700/80 bg-[#0f1420]/90 hover:border-cyan-500/60 hover:bg-slate-900/60'
+                : 'border-slate-700/80 bg-slate-900/90 hover:border-cyan-500/60 hover:bg-slate-900/60'
             }`}
           >
             <input
@@ -391,7 +391,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
         </div>
 
         {/* Discovered Saves Table */}
-        <div className="bg-[#0f1420] border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
           <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-cyan-400" />
@@ -407,7 +407,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
                   onClick={() => setFilterGame(g)}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold border transition ${
                     filterGame === g
-                      ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-bold'
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-400 font-bold'
                       : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
                   }`}
                 >
@@ -443,7 +443,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             s.game_version === 'FM27'
                               ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                               : s.game_version === 'FM26'
@@ -485,7 +485,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
                         <button
                           onClick={() => onSelectSave(s.file_path, true)}
                           disabled={isLoading || Boolean(busyAction)}
-                          className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+                          className="px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-200 text-slate-950 text-xs font-bold shadow-sm transition disabled:opacity-50"
                         >
                           Bu Kaydı Yükle
                         </button>

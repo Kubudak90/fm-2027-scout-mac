@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from backend.save_reader import SaveManager, normalize_search_text
+from backend.save_editor import apply_save_edits
 from backend.memory_reader import MacMemoryReader
 from backend.scout_engine import build_player_projection_views
 
@@ -56,12 +57,38 @@ class SearchRequest(BaseModel):
     max_injury_proneness: Optional[int] = None
     min_important_matches: Optional[int] = None
     min_professionalism: Optional[int] = None
-    preset: Optional[str] = None    # 'wonderkids', 'bargains', 'iron_men', 'big_match'
+    injured_only: Optional[bool] = False
+    preset: Optional[str] = None    # 'wonderkids', 'bargains', 'iron_men', 'big_match', 'injured'
     uids: Optional[List[int]] = None  # For shortlist filtering across all players
     sort_by: Optional[str] = "pa"   # 'pa', 'ca', 'projected_ca', 'role_rating', 'age', 'value', 'name'
     sort_desc: Optional[bool] = True
     page: Optional[int] = 1
     page_size: Optional[int] = 50
+
+
+class PlayerEditRequest(BaseModel):
+    ca: Optional[int] = None
+    pa: Optional[int] = None
+    condition: Optional[int] = None
+    match_sharpness: Optional[int] = None
+    left_foot: Optional[int] = None
+    right_foot: Optional[int] = None
+    attributes: Optional[Dict[str, int]] = None
+    hidden: Optional[Dict[str, int]] = None
+    positions: Optional[Dict[str, int]] = None
+    personality: Optional[Dict[str, int]] = None
+    reputation: Optional[Dict[str, int]] = None
+    wage: Optional[int] = None
+    contract_end: Optional[str] = None
+    heal_injury: Optional[bool] = False
+    club_uid: Optional[int] = None
+    club_balance: Optional[int] = None
+    save_mode: str = "edited_copy"  # 'edited_copy' | 'overwrite_backup'
+
+
+class ClubBalanceEditRequest(BaseModel):
+    balance: int
+    save_mode: str = "edited_copy"  # 'edited_copy' | 'overwrite_backup'
 
 
 @app.on_event("startup")
@@ -86,10 +113,13 @@ def get_status():
     """Returns application status, active save info, and memory reader status."""
     mem_status = mem_reader.attempt_connect()
     return {
+        "version": "1.3.0",
+        "editor_enabled": True,
         "save_loaded": bool(save_mgr.current_save_path),
         "is_loading": save_mgr.is_loading,
         "last_loaded_mtime": save_mgr.last_loaded_mtime,
         "save_info": save_mgr.current_save_info,
+        "managed_club": save_mgr.managed_club,
         "total_players": len(save_mgr.players),
         "auto_watch": save_mgr.auto_watch_enabled,
         "memory_status": mem_status
@@ -256,6 +286,15 @@ def get_clubs():
     return {"clubs": save_mgr.clubs}
 
 
+@app.get("/api/clubs/finances")
+def get_clubs_finances():
+    """Returns managed club info and clubs with editable live balances."""
+    return {
+        "managed_club": save_mgr.managed_club,
+        "editable_clubs": save_mgr.editable_clubs,
+    }
+
+
 @app.post("/api/players/search")
 def search_players(req: SearchRequest):
     """Searches and filters indexed players with rapid response."""
@@ -280,6 +319,11 @@ def search_players(req: SearchRequest):
         results = [p for p in results if p["hidden"]["important_matches"] >= 15 and p["hidden"]["consistency"] >= 13]
     elif req.preset == "free_agents":
         results = [p for p in results if "free agent" in p["club_name"].lower() or "kulüpsüz" in p["club_name"].lower()]
+    elif req.preset == "injured":
+        results = [p for p in results if p.get("is_injured")]
+
+    if req.injured_only:
+        results = [p for p in results if p.get("is_injured")]
 
     # Query text search (accent & Turkish insensitive)
     if req.query:
@@ -407,6 +451,10 @@ def search_players(req: SearchRequest):
             "ca": p["ca"],
             "pa": p["pa"],
             "ca_pa_gap": p["ca_pa_gap"],
+            "condition": p.get("condition", 100),
+            "match_sharpness": p.get("match_sharpness", 100),
+            "is_injured": p.get("is_injured", False),
+            "active_injury": p.get("active_injury"),
             "projected": p["projected"],
             "best_role": get_matched_role(p),
             "personality_title": p["personality_title"],
@@ -439,6 +487,111 @@ def get_player_detail(uid: int):
     }
 
 
+@app.post("/api/editor/player/{uid}")
+def edit_player_in_save(uid: int, req: PlayerEditRequest):
+    """Patches player attributes, CA/PA, injury, contract, and/or club balance inside the active .fm save file."""
+    if not save_mgr.current_save_path or not os.path.exists(save_mgr.current_save_path):
+        raise HTTPException(status_code=400, detail="Aktif bir kayıt dosyası (.fm) yüklü değil.")
+
+    player = save_mgr.players_by_uid.get(uid)
+    if not player:
+        raise HTTPException(status_code=404, detail="Oyuncu bulunamadı.")
+
+    save_mode = req.save_mode if req.save_mode in ("edited_copy", "overwrite_backup") else "edited_copy"
+
+    player_edits: Dict[str, Any] = {}
+    for field_name in (
+        "ca", "pa", "condition", "match_sharpness", "left_foot", "right_foot",
+        "attributes", "hidden", "positions", "personality", "reputation",
+        "wage", "contract_end", "heal_injury"
+    ):
+        val = getattr(req, field_name, None)
+        if val is not None:
+            player_edits[field_name] = val
+
+    target_club_uid = req.club_uid if req.club_uid is not None else player.get("club_uid")
+
+    try:
+        with save_mgr._lock:
+            res = apply_save_edits(
+                save_mgr.current_save_path,
+                player_uid=uid,
+                player_edits=player_edits,
+                club_uid=target_club_uid if req.club_balance is not None else None,
+                club_balance=req.club_balance,
+                save_mode=save_mode,
+            )
+            if res["changed"]:
+                save_mgr.register_custom_file(res["output_path"])
+                info = save_mgr.load_save(res["output_path"])
+            else:
+                info = save_mgr.current_save_info
+
+            updated_player = save_mgr.players_by_uid.get(uid)
+            player_payload = (
+                {**updated_player, "projection_views": build_player_projection_views(updated_player)}
+                if updated_player
+                else None
+            )
+
+        return {
+            "success": True,
+            "changed": res["changed"],
+            "applied_changes": res["applied_changes"],
+            "output_path": res["output_path"],
+            "output_file_name": os.path.basename(res["output_path"]),
+            "backup_path": res.get("backup_path"),
+            "elapsed_seconds": res["elapsed_seconds"],
+            "save_info": info,
+            "managed_club": save_mgr.managed_club,
+            "player": player_payload,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Kayıt dosyası düzenlenirken hata oluştu: {str(e)}")
+
+
+@app.post("/api/editor/club/{club_uid}")
+def edit_club_balance_in_save(club_uid: int, req: ClubBalanceEditRequest):
+    """Patches a club's live Overall Balance inside the active .fm save file."""
+    if not save_mgr.current_save_path or not os.path.exists(save_mgr.current_save_path):
+        raise HTTPException(status_code=400, detail="Aktif bir kayıt dosyası (.fm) yüklü değil.")
+
+    save_mode = req.save_mode if req.save_mode in ("edited_copy", "overwrite_backup") else "edited_copy"
+
+    try:
+        with save_mgr._lock:
+            res = apply_save_edits(
+                save_mgr.current_save_path,
+                club_uid=club_uid,
+                club_balance=req.balance,
+                save_mode=save_mode,
+            )
+            if res["changed"]:
+                save_mgr.register_custom_file(res["output_path"])
+                info = save_mgr.load_save(res["output_path"])
+            else:
+                info = save_mgr.current_save_info
+
+        return {
+            "success": True,
+            "changed": res["changed"],
+            "applied_changes": res["applied_changes"],
+            "output_path": res["output_path"],
+            "output_file_name": os.path.basename(res["output_path"]),
+            "backup_path": res.get("backup_path"),
+            "elapsed_seconds": res["elapsed_seconds"],
+            "save_info": info,
+            "managed_club": save_mgr.managed_club,
+            "editable_clubs": save_mgr.editable_clubs,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Kulüp bütçesi düzenlenirken hata oluştu: {str(e)}")
+
+
 # Serve frontend static assets if built
 frontend_dist = os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")
 if os.path.exists(frontend_dist):
@@ -446,7 +599,10 @@ if os.path.exists(frontend_dist):
 
     @app.get("/")
     def serve_root():
-        return FileResponse(os.path.join(frontend_dist, "index.html"))
+        return FileResponse(
+            os.path.join(frontend_dist, "index.html"),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
     @app.get("/{full_path:path}")
     def serve_frontend(full_path: str):
@@ -456,4 +612,7 @@ if os.path.exists(frontend_dist):
         requested_file = os.path.join(frontend_dist, full_path)
         if full_path and os.path.exists(requested_file) and not os.path.isdir(requested_file):
             return FileResponse(requested_file)
-        return FileResponse(index_file)
+        return FileResponse(
+            index_file,
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )

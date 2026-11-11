@@ -47,6 +47,34 @@ export interface RadarScores {
   attacking: number;
 }
 
+export interface ActiveInjury {
+  type_id: number;
+  type_name: string;
+  start_date: string | null;
+  days_remaining_min: number;
+  days_remaining_max: number;
+  return_min: string | null;
+  return_max: string | null;
+  in_match: boolean;
+}
+
+export interface ManagedClubInfo {
+  club_uid: number;
+  club_name: string;
+  club_short_name?: string;
+  manager_name?: string | null;
+  balance: number | null;
+  balance_editable: boolean;
+}
+
+export interface EditableClubItem {
+  club_uid: number;
+  club_name: string;
+  balance: number;
+}
+
+export type SaveEditMode = 'edited_copy' | 'overwrite_backup';
+
 export interface PlayerSummary {
   uid: number;
   name: string;
@@ -55,6 +83,10 @@ export interface PlayerSummary {
   ca: number;
   pa: number;
   ca_pa_gap: number;
+  condition?: number;
+  match_sharpness?: number;
+  is_injured?: boolean;
+  active_injury?: ActiveInjury | null;
   projected: ProjectedAbility;
   best_role: RoleRating | null;
   personality_title: string;
@@ -87,10 +119,16 @@ export interface ProjectionViews {
 export interface PlayerDetail extends PlayerSummary {
   full_name: string;
   club_uid: number | null;
+  club_balance?: number | null;
   nation_id: number | null;
   height_cm: number | null;
   left_foot: number;
   right_foot: number;
+  reputation?: {
+    home: number;
+    current: number;
+    world: number;
+  };
   attributes: Record<string, number>;
   personality: PersonalityAttributes;
   accomplished_positions: string[];
@@ -117,6 +155,8 @@ export interface SaveInfo {
   game_date: string;
   total_players: number;
   total_clubs: number;
+  total_injured?: number;
+  managed_club?: ManagedClubInfo | null;
   loaded_in_seconds: number;
   last_modified: string;
   mtime?: number;
@@ -127,6 +167,7 @@ export interface AppStatus {
   is_loading?: boolean;
   last_loaded_mtime?: number;
   save_info: SaveInfo | null;
+  managed_club?: ManagedClubInfo | null;
   total_players: number;
   auto_watch: boolean;
   memory_status: {
@@ -155,10 +196,30 @@ export interface SearchFilters {
   max_injury_proneness?: number;
   min_important_matches?: number;
   min_professionalism?: number;
+  injured_only?: boolean;
   preset?: string;
   uids?: number[];
   sort_by: string;
   sort_desc: boolean;
   page: number;
   page_size: number;
+}
+
+export interface PlayerEditPayload {
+  ca?: number;
+  pa?: number;
+  condition?: number;
+  match_sharpness?: number;
+  left_foot?: number;
+  right_foot?: number;
+  attributes?: Record<string, number>;
+  hidden?: Record<string, number>;
+  positions?: Record<string, number>;
+  personality?: Record<string, number>;
+  wage?: number;
+  contract_end?: string;
+  heal_injury?: boolean;
+  club_uid?: number | null;
+  club_balance?: number | null;
+  save_mode: SaveEditMode;
 }

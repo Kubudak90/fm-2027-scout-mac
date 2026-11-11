@@ -19,11 +19,9 @@ rm -rf "$BUILD_DIR" "$DIR/$DMG_NAME"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/app/frontend"
 
-# 2. Ensure frontend is built
-if [ ! -d "$DIR/frontend/dist" ]; then
-    echo "🔨 Frontend derleniyor..."
-    (cd "$DIR/frontend" && (pnpm build || npm run build))
-fi
+# 2. Always build fresh frontend bundle
+echo "🔨 Frontend güncel sürümü derleniyor..."
+(cd "$DIR/frontend" && (pnpm build || npm run build))
 
 # 3. Copy backend, frontend/dist, and Python site-packages into .app bundle
 echo "📂 Uygulama dosyaları ve Python kütüphaneleri paketleniyor..."
@@ -33,7 +31,10 @@ cp -R "$DIR/frontend/dist" "$APP_BUNDLE/Contents/Resources/app/frontend/dist"
 SITE_PKG=$(find "$DIR/.venv/lib" -type d -name "site-packages" | head -n 1)
 if [ -n "$SITE_PKG" ]; then
     cp -R "$SITE_PKG" "$APP_BUNDLE/Contents/Resources/app/site-packages"
+    rm -rf "$APP_BUNDLE/Contents/Resources/app/site-packages/pip" \
+           "$APP_BUNDLE/Contents/Resources/app/site-packages/pip-"*.dist-info
 fi
+find "$APP_BUNDLE/Contents/Resources/app" -type d -name "__pycache__" -prune -exec rm -rf {} +
 
 # Detect active python executable path from .venv
 PYTHON_REAL=$(.venv/bin/python -c "import sys, os; print(os.path.realpath(sys.executable))")
@@ -44,9 +45,9 @@ cat << EOF > "$APP_BUNDLE/Contents/Resources/start_backend.sh"
 RES_DIR="\$( cd "\$( dirname "\${BASH_SOURCE[0]}" )" && pwd )"
 APP_DIR="\$RES_DIR/app"
 
-# Avoid macOS Desktop/Downloads TCC block if /Applications copy exists
+# Avoid macOS Desktop/Downloads TCC block if an up-to-date /Applications copy exists
 if [[ "\$APP_DIR" == "\$HOME/Desktop/"* || "\$APP_DIR" == "\$HOME/Downloads/"* || "\$APP_DIR" == "\$HOME/Documents/"* ]]; then
-    if [ -d "/Applications/FM 2027 Scout.app/Contents/Resources/app" ]; then
+    if [ -f "/Applications/FM 2027 Scout.app/Contents/Resources/app/backend/save_editor.py" ]; then
         APP_DIR="/Applications/FM 2027 Scout.app/Contents/Resources/app"
     fi
 fi
@@ -56,8 +57,15 @@ cd "\$APP_DIR"
 export PYTHONPATH="\$APP_DIR:\$APP_DIR/site-packages"
 export PYTHONUNBUFFERED=1
 
+# Free port 7890 if an outdated server instance is holding it
+OLD_PID=\$(lsof -ti :7890 2>/dev/null || true)
+if [ -n "\$OLD_PID" ]; then
+    kill -9 \$OLD_PID 2>/dev/null || true
+    sleep 0.3
+fi
+
 # Choose Python interpreter
-for PY_CANDIDATE in "$PYTHON_REAL" "/opt/homebrew/opt/python@3.15/bin/python3.15" "/opt/homebrew/bin/python3" "/usr/local/bin/python3" "/usr/bin/python3"; do
+for PY_CANDIDATE in "$PYTHON_REAL" "/opt/homebrew/opt/python@3.15/bin/python3.15" "/opt/homebrew/opt/python@3.14/bin/python3.14" "/opt/homebrew/bin/python3" "/usr/local/bin/python3" "/usr/bin/python3"; do
     if [ -x "\$PY_CANDIDATE" ]; then
         PY_BIN="\$PY_CANDIDATE"
         break
@@ -88,9 +96,9 @@ ctx.clip()
 // Gradient fill
 let colorSpace = CGColorSpaceCreateDeviceRGB()
 let colors = [
-    CGColor(red: 0.05, green: 0.08, blue: 0.16, alpha: 1.0),
-    CGColor(red: 0.09, green: 0.18, blue: 0.36, alpha: 1.0),
-    CGColor(red: 0.03, green: 0.55, blue: 0.72, alpha: 1.0)
+    CGColor(red: 0.05, green: 0.08, blue: 0.07, alpha: 1.0),
+    CGColor(red: 0.08, green: 0.15, blue: 0.12, alpha: 1.0),
+    CGColor(red: 0.13, green: 0.26, blue: 0.20, alpha: 1.0)
 ] as CFArray
 let locations: [CGFloat] = [0.0, 0.55, 1.0]
 if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) {
@@ -99,7 +107,7 @@ if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: loc
 
 // Border glow
 ctx.addPath(path)
-ctx.setStrokeColor(CGColor(red: 0.15, green: 0.82, blue: 0.96, alpha: 0.85))
+ctx.setStrokeColor(CGColor(red: 0.91, green: 0.93, blue: 0.87, alpha: 0.9))
 ctx.setLineWidth(18)
 ctx.strokePath()
 
@@ -118,7 +126,7 @@ fmStr.draw(in: CGRect(x: 40, y: 370, width: 944, height: 430))
 // Draw "SCOUT 27" subtitle
 let subAttrs: [NSAttributedString.Key: Any] = [
     .font: NSFont.systemFont(ofSize: 120, weight: .heavy),
-    .foregroundColor: NSColor(calibratedRed: 0.22, green: 0.92, blue: 0.98, alpha: 1.0),
+    .foregroundColor: NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0),
     .paragraphStyle: paragraph
 ]
 let subStr = NSAttributedString(string: "SCOUT 27", attributes: subAttrs)
@@ -180,10 +188,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             backing: .buffered,
             defer: false
         )
-        window.title = "FM 2027 Scout Mac"
+        window.title = "FM 2027 Scout"
         window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.08, alpha: 1.0)
-        window.minSize = NSSize(width: 1024, height: 680)
+        window.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.08, blue: 0.07, alpha: 1.0)
+        window.minSize = NSSize(width: 1100, height: 700)
 
         let config = WKWebViewConfiguration()
         webView = WKWebView(frame: window.contentView!.bounds, configuration: config)
@@ -210,33 +218,31 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
           body {
             margin: 0; height: 100vh; display: flex; flex-direction: column;
             align-items: center; justify-content: center;
-            background: #0a0d14; color: #f1f5f9;
+            background: #0d1512; color: #e9eee4;
             font-family: -apple-system, BlinkMacSystemFont, sans-serif;
             user-select: none;
           }
           .logo {
-            width: 76px; height: 76px; border-radius: 20px;
-            background: linear-gradient(135deg, #06b6d4, #6366f1, #a855f7);
-            display: flex; align-items: center; justify-content: center;
-            font-size: 32px; font-weight: 900; color: white;
-            box-shadow: 0 12px 32px rgba(6, 182, 212, 0.28);
-            margin-bottom: 20px;
+            width: 72px; height: 72px; border-radius: 50%;
+            border: 2px solid #e8eddf;
+            background: linear-gradient(#e8eddf, #e8eddf) center / 2px 100% no-repeat;
+            margin-bottom: 22px;
           }
-          h1 { margin: 0 0 8px 0; font-size: 20px; font-weight: 800; letter-spacing: 0.5px; }
-          p { margin: 0; font-size: 13px; color: #94a3b8; }
+          h1 { margin: 0 0 8px 0; font-size: 20px; font-weight: 700; }
+          p { margin: 0; font-size: 13px; color: #8b9a89; }
           .spinner {
             margin-top: 24px; width: 28px; height: 28px;
-            border: 3px solid rgba(6, 182, 212, 0.2);
-            border-top-color: #06b6d4; border-radius: 50%;
+            border: 2px solid rgba(232, 237, 223, 0.18);
+            border-top-color: #e8eddf; border-radius: 50%;
             animation: spin 0.8s linear infinite;
           }
           @keyframes spin { to { transform: rotate(360deg); } }
         </style>
         </head>
         <body>
-          <div class="logo">FM</div>
-          <h1>FM 2027 SCOUT MAC</h1>
-          <p>Scout motoru ve oyuncu veritabanı hazırlanıyor...</p>
+          <div class="logo"></div>
+          <h1>FM 2027 Scout</h1>
+          <p>Kayıt dosyası okunuyor…</p>
           <div class="spinner"></div>
         </body>
         </html>
@@ -244,12 +250,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         webView.loadHTMLString(html, baseURL: nil)
     }
 
+    func loadFreshApp() {
+        let req = URLRequest(url: self.serverURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        self.webView.load(req)
+    }
+
     func ensureBackendRunningAndConnect() {
         checkServerReady { [weak self] ready in
             guard let self = self else { return }
             if ready {
                 DispatchQueue.main.async {
-                    self.webView.load(URLRequest(url: self.serverURL))
+                    self.loadFreshApp()
                 }
             } else {
                 self.startBackendSubprocess()
@@ -260,7 +271,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                             if isUp {
                                 DispatchQueue.main.async {
                                     timer.invalidate()
-                                    self.webView.load(URLRequest(url: self.serverURL))
+                                    self.loadFreshApp()
                                 }
                             }
                         }
@@ -271,10 +282,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     }
 
     func checkServerReady(completion: @escaping (Bool) -> Void) {
-        var req = URLRequest(url: statusURL)
+        var req = URLRequest(url: statusURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 0.8)
         req.timeoutInterval = 0.8
-        URLSession.shared.dataTask(with: req) { _, response, error in
-            if let http = response as? HTTPURLResponse, http.statusCode == 200, error == nil {
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            if let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               error == nil,
+               let body = data,
+               let text = String(data: body, encoding: .utf8),
+               text.contains("\"editor_enabled\":true") {
                 completion(true)
             } else {
                 completion(false)
@@ -383,9 +399,9 @@ cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.3.0</string>
     <key>CFBundleVersion</key>
-    <string>110</string>
+    <string>130</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
     <key>NSHighResolutionCapable</key>

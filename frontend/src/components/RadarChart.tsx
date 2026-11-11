@@ -12,7 +12,7 @@ export const RadarChart: React.FC<RadarChartProps> = ({
   scores,
   baseScores,
   mode = 'current',
-  size = 220
+  size = 210
 }) => {
   const categories = [
     { key: 'pace' as const, label: 'Hız', val: scores.pace, baseVal: baseScores?.pace ?? scores.pace },
@@ -23,30 +23,31 @@ export const RadarChart: React.FC<RadarChartProps> = ({
     { key: 'physical' as const, label: 'Fiziksel', val: scores.physical, baseVal: baseScores?.physical ?? scores.physical },
   ];
 
-  const center = size / 2;
-  const radius = (size / 2) - 34;
+  // Wider SVG canvas so side labels never overlap the hexagon or clip at edges
+  const svgWidth = 340;
+  const svgHeight = 240;
+  const centerX = svgWidth / 2;
+  const centerY = svgHeight / 2;
+  const radius = (size / 2) - 24;
   const totalAxes = categories.length;
   const angleStep = (Math.PI * 2) / totalAxes;
 
-  // Grid levels (5, 10, 15, 20)
   const levels = [5, 10, 15, 20];
 
   const getCoordinates = (value: number, index: number) => {
     const angle = (index * angleStep) - (Math.PI / 2);
     const r = (Math.min(20, Math.max(0, value)) / 20) * radius;
     return {
-      x: center + r * Math.cos(angle),
-      y: center + r * Math.sin(angle)
+      x: centerX + r * Math.cos(angle),
+      y: centerY + r * Math.sin(angle)
     };
   };
 
-  // Active polygon points
   const points = categories.map((cat, i) => {
     const { x, y } = getCoordinates(cat.val, i);
     return `${x},${y}`;
   }).join(' ');
 
-  // Base (current CA) polygon points for comparison overlay
   const basePoints = categories.map((cat, i) => {
     const { x, y } = getCoordinates(cat.baseVal, i);
     return `${x},${y}`;
@@ -58,14 +59,14 @@ export const RadarChart: React.FC<RadarChartProps> = ({
       ? 'rgba(245, 158, 11, 0.28)'
       : mode === 'projected_peak'
       ? 'rgba(16, 185, 129, 0.28)'
-      : 'rgba(6, 182, 212, 0.25)';
+      : 'rgba(232, 237, 223, 0.25)';
 
   const strokeColor =
     mode === 'full_pa'
       ? '#f59e0b'
       : mode === 'projected_peak'
       ? '#10b981'
-      : '#06b6d4';
+      : '#E8EDDF';
 
   const dotClass =
     mode === 'full_pa'
@@ -75,8 +76,11 @@ export const RadarChart: React.FC<RadarChartProps> = ({
       : 'fill-cyan-400 stroke-slate-900 stroke-2';
 
   return (
-    <div className="flex flex-col items-center">
-      <svg width={size} height={size} className="overflow-visible">
+    <div className="flex flex-col items-center w-full">
+      <svg
+        viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+        className="w-full max-w-[340px] h-auto overflow-visible"
+      >
         {/* Background Grids */}
         {levels.map((lvl) => {
           const gridPoints = categories.map((_, i) => {
@@ -87,8 +91,8 @@ export const RadarChart: React.FC<RadarChartProps> = ({
             <polygon
               key={lvl}
               points={gridPoints}
-              fill={lvl === 20 ? 'rgba(30, 41, 59, 0.4)' : 'none'}
-              stroke="#273248"
+              fill={lvl === 20 ? 'rgba(13, 21, 18, 0.55)' : 'none'}
+              stroke="#33433B"
               strokeWidth={lvl === 20 ? '1.5' : '1'}
               strokeDasharray={lvl === 20 ? 'none' : '3,3'}
             />
@@ -101,11 +105,11 @@ export const RadarChart: React.FC<RadarChartProps> = ({
           return (
             <line
               key={i}
-              x1={center}
-              y1={center}
+              x1={centerX}
+              y1={centerY}
               x2={x}
               y2={y}
-              stroke="#273248"
+              stroke="#33433B"
               strokeWidth="1"
             />
           );
@@ -115,8 +119,8 @@ export const RadarChart: React.FC<RadarChartProps> = ({
         {isProjection && baseScores && (
           <polygon
             points={basePoints}
-            fill="rgba(6, 182, 212, 0.10)"
-            stroke="#06b6d4"
+            fill="rgba(232, 237, 223, 0.10)"
+            stroke="#E8EDDF"
             strokeWidth="1.5"
             strokeDasharray="3,3"
           />
@@ -138,36 +142,58 @@ export const RadarChart: React.FC<RadarChartProps> = ({
               key={i}
               cx={x}
               cy={y}
-              r="4"
+              r="3.8"
               className={dotClass}
             />
           );
         })}
 
-        {/* Labels */}
+        {/* Smartly anchored labels outside each vertex */}
         {categories.map((cat, i) => {
           const angle = (i * angleStep) - (Math.PI / 2);
-          const labelDist = radius + 22;
-          const lx = center + labelDist * Math.cos(angle);
-          const ly = center + labelDist * Math.sin(angle);
+          const cosA = Math.cos(angle);
+          const sinA = Math.sin(angle);
+          const labelDist = radius + 14;
+          let lx = centerX + labelDist * cosA;
+          let ly = centerY + labelDist * sinA;
+
+          let anchor: 'start' | 'middle' | 'end' = 'middle';
+          if (cosA > 0.25) {
+            anchor = 'start';
+            lx += 4;
+          } else if (cosA < -0.25) {
+            anchor = 'end';
+            lx -= 4;
+          } else if (sinA < -0.5) {
+            ly -= 4;
+          } else if (sinA > 0.5) {
+            ly += 6;
+          }
+
           const gained = isProjection && cat.val > cat.baseVal;
+          const valText = gained ? `${cat.baseVal}→${cat.val}` : `${cat.val}`;
 
           return (
             <text
               key={i}
               x={lx}
               y={ly}
-              textAnchor="middle"
+              textAnchor={anchor}
               dominantBaseline="middle"
-              className={`text-[10.5px] font-semibold select-none ${
-                gained
-                  ? mode === 'full_pa'
-                    ? 'fill-amber-300'
-                    : 'fill-emerald-300'
-                  : 'fill-slate-300'
-              }`}
+              className="text-[11px] font-semibold select-none tabular-nums"
             >
-              {cat.label} ({gained ? `${cat.baseVal}→${cat.val}` : cat.val})
+              <tspan className="fill-slate-300">{cat.label} </tspan>
+              <tspan
+                className={
+                  gained
+                    ? mode === 'full_pa'
+                      ? 'fill-amber-300 font-bold'
+                      : 'fill-emerald-300 font-bold'
+                    : 'fill-cyan-300 font-bold'
+                }
+              >
+                ({valText})
+              </tspan>
             </text>
           );
         })}

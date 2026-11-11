@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Flame, DollarSign, Shield, Target, UserX } from 'lucide-react';
+import { Sparkles, Flame, DollarSign, Shield, Target, UserX, HeartPulse } from 'lucide-react';
 
 interface PresetsBarProps {
   activePreset: string | undefined;
@@ -14,11 +14,12 @@ export const PresetsBar: React.FC<PresetsBarProps> = ({ activePreset, onSelectPr
     { id: 'iron_men', label: 'Demir Adamlar (Sakatlanmaz)', icon: Shield, color: 'text-cyan-400' },
     { id: 'big_match', label: 'Büyük Maç Kazananları', icon: Target, color: 'text-purple-400' },
     { id: 'free_agents', label: 'Boşta / Kulüpsüzler', icon: UserX, color: 'text-rose-400' },
+    { id: 'injured', label: 'Sakat Oyuncular (Revir)', icon: HeartPulse, color: 'text-rose-500' },
   ];
 
   return (
-    <div className="h-12 bg-[#0f141f] border-b border-slate-800/80 px-6 flex items-center gap-2 overflow-x-auto select-none shrink-0">
-      <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mr-2 shrink-0">
+    <div className="h-11 bg-slate-900 border-b border-slate-800/80 px-5 flex items-center gap-2 overflow-x-auto select-none shrink-0">
+      <span className="text-[11px] font-semibold text-slate-500 mr-1.5 shrink-0">
         Hızlı Keşif:
       </span>
       {presets.map((p) => {
@@ -28,13 +29,13 @@ export const PresetsBar: React.FC<PresetsBarProps> = ({ activePreset, onSelectPr
           <button
             key={p.id || 'all'}
             onClick={() => onSelectPreset(p.id)}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-all shrink-0 ${
+            className={`h-7 inline-flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-all shrink-0 whitespace-nowrap ${
               isActive
                 ? 'bg-slate-200 text-slate-900 border-white shadow-sm font-semibold'
                 : 'bg-slate-900/60 text-slate-300 border-slate-800 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-slate-900' : p.color}`} />
+            <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-slate-900' : p.color}`} />
             <span>{p.label}</span>
           </button>
         );

@@ -1,6 +1,6 @@
 import React from 'react';
 import { SearchFilters } from '../types/scout';
-import { Filter, RotateCcw, Search, Sliders, ChevronDown } from 'lucide-react';
+import { Filter, RotateCcw, Search, Sliders, ChevronDown, HeartPulse } from 'lucide-react';
 
 interface FilterSidebarProps {
   filters: SearchFilters;
@@ -10,17 +10,16 @@ interface FilterSidebarProps {
 
 export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange, onReset }) => {
   const positions = [
-    { key: '', label: 'Tümü' },
-    { key: 'ST', label: 'ST (Forvet)' },
-    { key: 'LW', label: 'LW (Sol K.)' },
-    { key: 'RW', label: 'RW (Sağ K.)' },
-    { key: 'CAM', label: 'CAM (10 No)' },
-    { key: 'CM', label: 'CM (Orta S.)' },
-    { key: 'DM', label: 'DM (Ön Lib.)' },
-    { key: 'LB', label: 'LB (Sol Bek)' },
-    { key: 'RB', label: 'RB (Sağ Bek)' },
-    { key: 'CB', label: 'CB (Stoper)' },
-    { key: 'GK', label: 'GK (Kaleci)' },
+    { key: 'ST', code: 'ST', label: 'Santrfor' },
+    { key: 'LW', code: 'LW', label: 'Sol Kanat' },
+    { key: 'RW', code: 'RW', label: 'Sağ Kanat' },
+    { key: 'CAM', code: 'CAM', label: '10 Numara' },
+    { key: 'CM', code: 'CM', label: 'Merkez OS' },
+    { key: 'DM', code: 'DM', label: 'Ön Libero' },
+    { key: 'LB', code: 'LB', label: 'Sol Bek' },
+    { key: 'RB', code: 'RB', label: 'Sağ Bek' },
+    { key: 'CB', code: 'CB', label: 'Stoper' },
+    { key: 'GK', code: 'GK', label: 'Kaleci' },
   ];
 
   const roles = [
@@ -43,16 +42,16 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
   ];
 
   return (
-    <aside className="w-80 bg-[#0e131d] border-r border-slate-800/80 flex flex-col h-full shrink-0 select-none overflow-y-auto">
+    <aside className="w-64 xl:w-72 bg-slate-900 border-r border-slate-800/80 flex flex-col h-full shrink-0 select-none overflow-y-auto">
       {/* Sidebar Header */}
-      <div className="p-4 border-b border-slate-800/80 flex items-center justify-between">
-        <div className="flex items-center gap-2 text-slate-200 font-bold text-xs uppercase tracking-wider">
-          <Filter className="w-4 h-4 text-cyan-400" />
-          <span>Filtreleme & Arama</span>
+      <div className="h-11 px-4 border-b border-slate-800/80 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 text-slate-200 font-bold text-xs">
+          <Filter className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Filtreler</span>
         </div>
         <button
           onClick={onReset}
-          className="text-slate-400 hover:text-white flex items-center gap-1 text-[11px] font-medium transition"
+          className="text-slate-400 hover:text-white flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded hover:bg-slate-800/70 transition"
           title="Filtreleri sıfırla"
         >
           <RotateCcw className="w-3 h-3" />
@@ -60,86 +59,122 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
         </button>
       </div>
 
-      <div className="p-4 space-y-5 text-xs text-slate-300">
+      <div className="p-4 space-y-4 text-xs text-slate-300">
         {/* Search Name Input */}
         <div>
-          <label className="block text-[11px] font-medium text-slate-400 mb-1.5">Oyuncu İsmi</label>
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-500" />
+          <label className="block text-[11px] font-semibold text-slate-400 mb-1.5">Oyuncu İsmi</label>
+          <div className="relative flex items-center">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 text-slate-500 pointer-events-none" />
             <input
               type="text"
               placeholder="İsim veya soyisim..."
               value={filters.query}
               onChange={(e) => onChange({ query: e.target.value, page: 1 })}
-              className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+              className="w-full h-8 bg-slate-900/90 border border-slate-800 rounded-lg pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition"
             />
           </div>
         </div>
 
         {/* Club Search */}
         <div>
-          <label className="block text-[11px] font-medium text-slate-400 mb-1.5">Kulüp</label>
+          <label className="block text-[11px] font-semibold text-slate-400 mb-1.5">Kulüp</label>
           <input
             type="text"
             placeholder="Örn: Galatasaray, Real Madrid..."
             value={filters.club}
             onChange={(e) => onChange({ club: e.target.value, page: 1 })}
-            className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+            className="w-full h-8 bg-slate-900/90 border border-slate-800 rounded-lg px-3 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition"
           />
+          <button
+            type="button"
+            onClick={() => onChange({ injured_only: !filters.injured_only, page: 1 })}
+            className={`mt-2 w-full h-7 rounded-lg text-[11px] font-semibold border transition flex items-center justify-center gap-1.5 ${
+              filters.injured_only
+                ? 'bg-rose-600 text-white border-rose-400 shadow-sm'
+                : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-rose-300 hover:border-rose-800/60'
+            }`}
+          >
+            <HeartPulse className="w-3.5 h-3.5 shrink-0" />
+            <span>Sadece Aktif Sakatlar</span>
+          </button>
         </div>
 
-        {/* Position Pills */}
+        {/* Symmetrical Position Grid */}
         <div>
-          <label className="block text-[11px] font-medium text-slate-400 mb-1.5">Pozisyon</label>
-          <div className="grid grid-cols-3 gap-1.5">
-            {positions.map((p) => (
-              <button
-                key={p.key}
-                onClick={() => onChange({ position: p.key, page: 1 })}
-                className={`py-1 px-1.5 rounded-md text-[10px] font-semibold text-center border transition ${
-                  filters.position === p.key
-                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-bold shadow-sm'
-                    : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
+          <label className="block text-[11px] font-semibold text-slate-400 mb-1.5">Mevki</label>
+          <button
+            onClick={() => onChange({ position: '', page: 1 })}
+            className={`w-full h-7 mb-1.5 rounded-lg text-[11px] font-semibold border transition flex items-center justify-center ${
+              filters.position === ''
+                ? 'bg-cyan-400 text-slate-950 border-cyan-400 font-bold shadow-sm'
+                : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            Tüm Mevkiler
+          </button>
+          <div className="grid grid-cols-2 gap-1.5">
+            {positions.map((p) => {
+              const active = filters.position === p.key;
+              return (
+                <button
+                  key={p.key}
+                  onClick={() => onChange({ position: active ? '' : p.key, page: 1 })}
+                  className={`h-7 px-2 rounded-lg text-[11px] border transition flex items-center justify-between ${
+                    active
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-400 font-bold shadow-sm'
+                      : 'bg-slate-900/80 text-slate-300 border-slate-800 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <span className={`font-mono text-[10px] font-bold ${active ? 'text-slate-950' : 'text-cyan-400'}`}>
+                    {p.code}
+                  </span>
+                  <span className="truncate ml-1.5">{p.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {/* Age Range */}
-        <div className="space-y-1.5">
-          <div className="flex justify-between text-[11px]">
-            <span className="text-slate-400">Yaş Aralığı</span>
-            <span className="text-cyan-400 font-semibold">{filters.min_age} - {filters.max_age}</span>
+        <div className="space-y-1.5 pt-2 border-t border-slate-800/60">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-400 font-semibold">Yaş Aralığı</span>
+            <span className="text-cyan-400 font-bold font-mono tabular-nums">
+              {filters.min_age} – {filters.max_age}
+            </span>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <input
-              type="number"
-              min={14}
-              max={45}
-              value={filters.min_age}
-              onChange={(e) => onChange({ min_age: Number(e.target.value), page: 1 })}
-              className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs text-center"
-            />
-            <input
-              type="number"
-              min={14}
-              max={45}
-              value={filters.max_age}
-              onChange={(e) => onChange({ max_age: Number(e.target.value), page: 1 })}
-              className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs text-center"
-            />
+            <div className="relative flex items-center">
+              <span className="absolute left-2.5 text-[10px] text-slate-500 pointer-events-none">Min</span>
+              <input
+                type="number"
+                min={14}
+                max={45}
+                value={filters.min_age}
+                onChange={(e) => onChange({ min_age: Number(e.target.value), page: 1 })}
+                className="w-full h-7 bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-2 text-xs text-right font-mono tabular-nums focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div className="relative flex items-center">
+              <span className="absolute left-2.5 text-[10px] text-slate-500 pointer-events-none">Max</span>
+              <input
+                type="number"
+                min={14}
+                max={45}
+                value={filters.max_age}
+                onChange={(e) => onChange({ max_age: Number(e.target.value), page: 1 })}
+                className="w-full h-7 bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-2 text-xs text-right font-mono tabular-nums focus:outline-none focus:border-cyan-500"
+              />
+            </div>
           </div>
         </div>
 
         {/* CA & PA Sliders */}
         <div className="space-y-3 pt-2 border-t border-slate-800/60">
           <div>
-            <div className="flex justify-between text-[11px] mb-1">
-              <span className="text-slate-400">Asgari CA (Mevcut Yetenek)</span>
-              <span className="text-indigo-400 font-bold">{filters.min_ca} / 200</span>
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="text-slate-400">Asgari CA (Mevcut)</span>
+              <span className="text-indigo-400 font-bold font-mono tabular-nums">{filters.min_ca} / 200</span>
             </div>
             <input
               type="range"
@@ -148,14 +183,14 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
               step={5}
               value={filters.min_ca}
               onChange={(e) => onChange({ min_ca: Number(e.target.value), page: 1 })}
-              className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              className="w-full text-indigo-400 cursor-pointer"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-[11px] mb-1">
-              <span className="text-slate-400">Asgari PA (Potansiyel Yetenek)</span>
-              <span className="text-amber-400 font-bold">{filters.min_pa} / 200</span>
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="text-slate-400">Asgari PA (Potansiyel)</span>
+              <span className="text-amber-400 font-bold font-mono tabular-nums">{filters.min_pa} / 200</span>
             </div>
             <input
               type="range"
@@ -164,14 +199,14 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
               step={5}
               value={filters.min_pa}
               onChange={(e) => onChange({ min_pa: Number(e.target.value), page: 1 })}
-              className="w-full accent-amber-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              className="w-full text-amber-400 cursor-pointer"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-[11px] mb-1">
-              <span className="text-slate-400">Asgari Projeksiyon (Tahmini Peak CA)</span>
-              <span className="text-emerald-400 font-bold">{filters.min_projected_ca} / 200</span>
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="text-slate-400">Asgari Projeksiyon (Peak)</span>
+              <span className="text-emerald-400 font-bold font-mono tabular-nums">{filters.min_projected_ca} / 200</span>
             </div>
             <input
               type="range"
@@ -180,15 +215,15 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
               step={5}
               value={filters.min_projected_ca}
               onChange={(e) => onChange({ min_projected_ca: Number(e.target.value), page: 1 })}
-              className="w-full accent-emerald-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              className="w-full text-emerald-400 cursor-pointer"
             />
           </div>
         </div>
 
         {/* Tactical Role & Rating */}
-        <div className="space-y-2 pt-2 border-t border-slate-800/60">
-          <label className="block text-[11px] font-medium text-slate-400">Taktiksel Rol</label>
-          <div className="relative">
+        <div className="space-y-2.5 pt-2 border-t border-slate-800/60">
+          <label className="block text-[11px] font-semibold text-slate-400">Taktiksel Rol</label>
+          <div className="relative flex items-center">
             <select
               value={filters.role}
               onChange={(e) => {
@@ -199,7 +234,7 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
                   page: 1,
                 });
               }}
-              className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 appearance-none focus:outline-none focus:border-cyan-500 cursor-pointer"
+              className="w-full h-8 bg-slate-900 border border-slate-800 rounded-lg pl-3 pr-7 text-xs text-slate-200 appearance-none focus:outline-none focus:border-cyan-500 cursor-pointer truncate"
             >
               {roles.map((r) => (
                 <option key={r.key} value={r.key} className="bg-slate-900 text-slate-100">
@@ -207,14 +242,14 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
                 </option>
               ))}
             </select>
-            <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-2.5 text-slate-500 pointer-events-none" />
+            <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 text-slate-500 pointer-events-none" />
           </div>
 
           {filters.role && (
             <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-400">Asgari Rol Puanı (%)</span>
-                <span className="text-cyan-400 font-bold">{filters.min_role_rating || 70}%</span>
+              <div className="flex items-center justify-between text-[11px] mb-1.5">
+                <span className="text-slate-400">Asgari Rol Puanı</span>
+                <span className="text-cyan-400 font-bold font-mono tabular-nums">%{filters.min_role_rating || 70}</span>
               </div>
               <input
                 type="range"
@@ -223,7 +258,7 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
                 step={2}
                 value={filters.min_role_rating || 70}
                 onChange={(e) => onChange({ min_role_rating: Number(e.target.value), page: 1 })}
-                className="w-full accent-cyan-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+                className="w-full text-cyan-400 cursor-pointer"
               />
             </div>
           )}
@@ -237,9 +272,9 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
           </div>
 
           <div>
-            <div className="flex justify-between text-[11px] mb-1">
-              <span className="text-slate-400">Asgari Tutarlılık (Consistency)</span>
-              <span className="text-purple-400 font-bold">{filters.min_consistency || 0}+</span>
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="text-slate-400">Asgari Tutarlılık</span>
+              <span className="text-purple-400 font-bold font-mono tabular-nums">{filters.min_consistency || 0}+</span>
             </div>
             <input
               type="range"
@@ -247,14 +282,14 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
               max={20}
               value={filters.min_consistency || 0}
               onChange={(e) => onChange({ min_consistency: Number(e.target.value) || undefined, page: 1 })}
-              className="w-full accent-purple-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              className="w-full text-purple-400 cursor-pointer"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-[11px] mb-1">
-              <span className="text-slate-400">Asgari Önemli Maçlar (Big Matches)</span>
-              <span className="text-amber-400 font-bold">{filters.min_important_matches || 0}+</span>
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="text-slate-400">Asgari Önemli Maçlar</span>
+              <span className="text-amber-400 font-bold font-mono tabular-nums">{filters.min_important_matches || 0}+</span>
             </div>
             <input
               type="range"
@@ -262,14 +297,14 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
               max={20}
               value={filters.min_important_matches || 0}
               onChange={(e) => onChange({ min_important_matches: Number(e.target.value) || undefined, page: 1 })}
-              className="w-full accent-amber-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              className="w-full text-amber-400 cursor-pointer"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-[11px] mb-1">
-              <span className="text-slate-400">Azami Sakatlık Riski (Max Injury)</span>
-              <span className="text-rose-400 font-bold">{filters.max_injury_proneness || 20}</span>
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="text-slate-400">Azami Sakatlık Eğilimi</span>
+              <span className="text-rose-400 font-bold font-mono tabular-nums">{filters.max_injury_proneness || 20}</span>
             </div>
             <input
               type="range"
@@ -277,14 +312,14 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
               max={20}
               value={filters.max_injury_proneness || 20}
               onChange={(e) => onChange({ max_injury_proneness: Number(e.target.value) === 20 ? undefined : Number(e.target.value), page: 1 })}
-              className="w-full accent-rose-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              className="w-full text-rose-400 cursor-pointer"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-[11px] mb-1">
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
               <span className="text-slate-400">Asgari Profesyonellik</span>
-              <span className="text-blue-400 font-bold">{filters.min_professionalism || 0}+</span>
+              <span className="text-blue-400 font-bold font-mono tabular-nums">{filters.min_professionalism || 0}+</span>
             </div>
             <input
               type="range"
@@ -292,31 +327,34 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ filters, onChange,
               max={20}
               value={filters.min_professionalism || 0}
               onChange={(e) => onChange({ min_professionalism: Number(e.target.value) || undefined, page: 1 })}
-              className="w-full accent-blue-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+              className="w-full text-blue-400 cursor-pointer"
             />
           </div>
         </div>
 
         {/* Sorting options */}
         <div className="pt-2 border-t border-slate-800/60">
-          <label className="block text-[11px] font-medium text-slate-400 mb-1.5">Sıralama Ölçütü</label>
+          <label className="block text-[11px] font-semibold text-slate-400 mb-1.5">Sıralama Ölçütü</label>
           <div className="flex gap-2">
-            <select
-              value={filters.sort_by}
-              onChange={(e) => onChange({ sort_by: e.target.value, page: 1 })}
-              className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none"
-            >
-              <option value="pa">Potansiyel (PA)</option>
-              <option value="ca">Mevcut Yetenek (CA)</option>
-              <option value="projected_ca">Projeksiyon (Peak CA)</option>
-              <option value="role_rating">En İyi Rol Puanı</option>
-              <option value="age">Yaş</option>
-              <option value="value">Piyasa Değeri</option>
-              <option value="consistency">Tutarlılık</option>
-            </select>
+            <div className="relative flex-1 flex items-center">
+              <select
+                value={filters.sort_by}
+                onChange={(e) => onChange({ sort_by: e.target.value, page: 1 })}
+                className="w-full h-8 bg-slate-900 border border-slate-800 rounded-lg pl-2.5 pr-6 text-xs text-slate-200 appearance-none focus:outline-none focus:border-cyan-500 cursor-pointer"
+              >
+                <option value="pa">Potansiyel (PA)</option>
+                <option value="ca">Mevcut Yetenek (CA)</option>
+                <option value="projected_ca">Projeksiyon (Peak CA)</option>
+                <option value="role_rating">En İyi Rol Puanı</option>
+                <option value="age">Yaş</option>
+                <option value="value">Piyasa Değeri</option>
+                <option value="consistency">Tutarlılık</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 absolute right-2 text-slate-500 pointer-events-none" />
+            </div>
             <button
               onClick={() => onChange({ sort_desc: !filters.sort_desc, page: 1 })}
-              className="px-2.5 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs font-semibold text-slate-300 hover:text-white"
+              className="h-8 px-2.5 bg-slate-900 border border-slate-800 rounded-lg text-xs font-semibold text-slate-300 hover:text-white whitespace-nowrap transition"
             >
               {filters.sort_desc ? '↓ Azalan' : '↑ Artan'}
             </button>
