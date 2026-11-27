@@ -408,6 +408,11 @@ cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
 </plist>
 EOF
 
+# Ad-hoc sign the bundle so its resources are sealed and macOS launches it cleanly.
+# A failure here must stop the build: an unsealed app shows up as "damaged" once downloaded.
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+
 # Copy .app to project root as well for direct convenience
 rm -rf "$DIR/$APP_NAME.app"
 cp -R "$APP_BUNDLE" "$DIR/$APP_NAME.app"

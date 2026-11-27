@@ -10,6 +10,8 @@
 2. DMG'yi açıp `FM 2027 Scout.app` uygulamasını `Applications` klasörüne sürükleyin. Eski bir sürüm kuruluysa üzerine yazın.
 3. Uygulamayı açın. Bulunan en yeni kayıt otomatik yüklenir. Gerekirse **Kayıtlar** sekmesinden dosyayı seçin.
 
+Uygulama Apple tarafından imzalanmamıştır (yalnızca yerel ad-hoc imza). macOS ilk açılışta engellerse uygulamaya sağ tıklayıp **Aç**'ı seçin.
+
 Yerel paketin derlendiği Python sürümünün (ana ve alt sürüm) ve mimarinin çalıştırılan Mac’te de bulunması gerekir. Python paketleri uygulamanın içindedir.
 
 ## v1.1.0'dan bu yana yenilikler
