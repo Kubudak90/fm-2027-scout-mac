@@ -28,6 +28,7 @@ echo "📂 Uygulama dosyaları ve Python kütüphaneleri paketleniyor..."
 cp -R "$DIR/backend" "$APP_BUNDLE/Contents/Resources/app/backend"
 cp -R "$DIR/frontend/dist" "$APP_BUNDLE/Contents/Resources/app/frontend/dist"
 
+.venv/bin/python -m pip install -r backend/requirements.txt
 SITE_PKG=$(find "$DIR/.venv/lib" -type d -name "site-packages" | head -n 1)
 if [ -n "$SITE_PKG" ]; then
     cp -R "$SITE_PKG" "$APP_BUNDLE/Contents/Resources/app/site-packages"
@@ -45,24 +46,10 @@ cat << EOF > "$APP_BUNDLE/Contents/Resources/start_backend.sh"
 RES_DIR="\$( cd "\$( dirname "\${BASH_SOURCE[0]}" )" && pwd )"
 APP_DIR="\$RES_DIR/app"
 
-# Avoid macOS Desktop/Downloads TCC block if an up-to-date /Applications copy exists
-if [[ "\$APP_DIR" == "\$HOME/Desktop/"* || "\$APP_DIR" == "\$HOME/Downloads/"* || "\$APP_DIR" == "\$HOME/Documents/"* ]]; then
-    if [ -f "/Applications/FM 2027 Scout.app/Contents/Resources/app/backend/save_editor.py" ]; then
-        APP_DIR="/Applications/FM 2027 Scout.app/Contents/Resources/app"
-    fi
-fi
-
 cd "\$APP_DIR"
 
 export PYTHONPATH="\$APP_DIR:\$APP_DIR/site-packages"
 export PYTHONUNBUFFERED=1
-
-# Free port 7890 if an outdated server instance is holding it
-OLD_PID=\$(lsof -ti :7890 2>/dev/null || true)
-if [ -n "\$OLD_PID" ]; then
-    kill -9 \$OLD_PID 2>/dev/null || true
-    sleep 0.3
-fi
 
 # Choose Python interpreter
 for PY_CANDIDATE in "$PYTHON_REAL" "/opt/homebrew/opt/python@3.15/bin/python3.15" "/opt/homebrew/opt/python@3.14/bin/python3.14" "/opt/homebrew/bin/python3" "/usr/local/bin/python3" "/usr/bin/python3"; do
@@ -267,6 +254,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 DispatchQueue.main.async {
                     self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] timer in
                         guard let self = self else { return }
+                        if self.backendProcess?.isRunning != true {
+                            timer.invalidate()
+                            self.webView.loadHTMLString("<meta charset='utf-8'><p>Scout sunucusu başlatılamadı. 7890 portunu kullanan uygulamayı kapatıp tekrar deneyin. Python kurulumunu da kontrol edin.</p>", baseURL: nil)
+                            return
+                        }
                         self.checkServerReady { isUp in
                             if isUp {
                                 DispatchQueue.main.async {
@@ -290,7 +282,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                error == nil,
                let body = data,
                let text = String(data: body, encoding: .utf8),
-               text.contains("\"editor_enabled\":true") {
+               text.contains("\"version\":\"1.3.3\"") {
                 completion(true)
             } else {
                 completion(false)
@@ -399,9 +391,9 @@ cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.0</string>
+    <string>1.3.3</string>
     <key>CFBundleVersion</key>
-    <string>130</string>
+    <string>133</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
     <key>NSHighResolutionCapable</key>

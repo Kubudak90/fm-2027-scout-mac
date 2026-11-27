@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Flame, DollarSign, Shield, Target, UserX, HeartPulse } from 'lucide-react';
+import { Sparkles, Flame, DollarSign, Shield, Target, UserX, HeartPulse, ArrowLeftRight } from 'lucide-react';
 
 interface PresetsBarProps {
   activePreset: string | undefined;
@@ -15,6 +15,7 @@ export const PresetsBar: React.FC<PresetsBarProps> = ({ activePreset, onSelectPr
     { id: 'big_match', label: 'Büyük Maç Kazananları', icon: Target, color: 'text-purple-400' },
     { id: 'free_agents', label: 'Boşta / Kulüpsüzler', icon: UserX, color: 'text-rose-400' },
     { id: 'injured', label: 'Sakat Oyuncular (Revir)', icon: HeartPulse, color: 'text-rose-500' },
+    { id: 'on_loan', label: 'Kiralık Oyuncular', icon: ArrowLeftRight, color: 'text-sky-400' },
   ];
 
   return (

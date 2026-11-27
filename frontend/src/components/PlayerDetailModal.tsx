@@ -1,16 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { PlayerDetail, ProjectionViewMode } from '../types/scout';
+import { PlayerDetail, ProjectionViewMode, ManagedClubInfo } from '../types/scout';
 import { RadarChart } from './RadarChart';
 import { PitchMap } from './PitchMap';
 import { PlayerEditorPanel } from './PlayerEditorPanel';
 import { Modal } from './Modal';
 import {
   X, Star, ShieldAlert, Award, TrendingUp, Sparkles, CheckCircle2,
-  DollarSign, Activity, Compass, Footprints, Flame, Zap, Pencil, HeartPulse
+  DollarSign, Activity, Compass, Footprints, Flame, Zap, Pencil, HeartPulse,
+  ArrowLeftRight
 } from 'lucide-react';
 
 interface PlayerDetailModalProps {
+  defaultLoanEnd: string;
   player: PlayerDetail | null;
+  managedClub?: ManagedClubInfo | null;
   initialViewMode?: ProjectionViewMode;
   initialOpenEditor?: boolean;
   onClose: () => void;
@@ -21,6 +24,8 @@ interface PlayerDetailModalProps {
 
 export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
   player,
+  defaultLoanEnd,
+  managedClub = null,
   initialViewMode = 'current',
   initialOpenEditor = false,
   onClose,
@@ -257,6 +262,29 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
                 className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shrink-0 transition"
               >
                 Editörde iyileştir
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Active On-Loan Alert Strip */}
+        {player.on_loan && player.loan_info && (
+          <div className="px-5 py-2 border-b bg-sky-950/45 border-sky-700/60 text-sky-200 flex items-center justify-between text-xs shrink-0">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>
+                <strong>Kiralık Oyuncu:</strong> Ana kulübü{' '}
+                <strong>{player.loan_info.parent_club_name || 'Bilinmiyor'}</strong>
+                {` • Kiralık bitiş: `}
+                <strong>{player.loan_info.loan_end || 'Sezon sonu'}</strong>
+              </span>
+            </div>
+            {activeTab !== 'editor' && (
+              <button
+                onClick={() => setActiveTab('editor')}
+                className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] shrink-0 transition"
+              >
+                Editörde Yönet
               </button>
             )}
           </div>
@@ -839,7 +867,10 @@ export const PlayerDetailModal: React.FC<PlayerDetailModalProps> = ({
 
           {activeTab === 'editor' && (
             <PlayerEditorPanel
+              key={player.uid}
+              defaultLoanEnd={defaultLoanEnd}
               player={player}
+              managedClub={managedClub}
               onPlayerUpdated={(updated) => {
                 if (onPlayerUpdated) {
                   onPlayerUpdated(updated);

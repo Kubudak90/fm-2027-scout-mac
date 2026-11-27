@@ -1,4 +1,4 @@
-# FM 2027 Scout (macOS) — v1.3.0
+# FM 2027 Scout (macOS) — v1.3.3
 
 **Football Manager 2027** ve **2026** kayıt dosyalarını (`.fm`) doğrudan okuyan yerel macOS uygulaması. Oyuncuların CA/PA değerlerini, gizli özelliklerini, taktiksel rol uyumlarını ve zirve projeksiyonlarını gösterir; kayıt dosyasını düzenleyip yeniden paketleyebilir.
 
@@ -50,7 +50,7 @@ Uygulama imzasızdır. macOS ilk açılışta engellerse uygulamaya sağ tıklay
 
 | Mod | Ne yapar |
 | --- | --- |
-| Güvenli kopya (önerilen) | Değişiklikleri `… (Edited).fm` adıyla ayrı bir dosyaya yazar. Asıl kaydınıza dokunmaz. |
+| Güvenli kopya (önerilen) | Değişiklikleri `… (Edited).fm` adıyla ayrı bir dosyaya yazar. Ad doluysa numaralı yeni bir kopya oluşturur. |
 | Yedek al ve üzerine yaz | Önce `.bak` yedeği alır, sonra asıl kaydı günceller. |
 
 Değişiklikleri görmek için Football Manager'da düzenlenen kaydı yeniden yükleyin.
@@ -64,7 +64,7 @@ Değişiklikleri görmek için Football Manager'da düzenlenen kaydı yeniden y�
 
 ## Kaynak koddan çalıştırma
 
-Gereksinimler: macOS 12+, Python 3, Node.js + pnpm, Xcode komut satırı araçları (`swiftc`).
+Gereksinimler: macOS 12+, Python 3.12+, Node.js + pnpm, Xcode komut satırı araçları (`swiftc`).
 
 ```bash
 # Geliştirme: sunucuyu başlatır ve tarayıcıda açar

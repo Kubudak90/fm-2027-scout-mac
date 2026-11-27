@@ -184,7 +184,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                  {status?.save_loaded ? '● Aktif Veritabanı' : 'Yükleniyor...'}
+                  {status?.save_loaded ? '● Aktif Veritabanı' : isLoading ? 'Yükleniyor...' : 'Kayıt seçin'}
                 </span>
                 {saveInfo?.game && (
                   <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-950 text-cyan-300 border border-cyan-800/60">
@@ -205,7 +205,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
             <div className="flex items-center gap-3 shrink-0">
               {saveInfo?.file_path && (
                 <button
-                  onClick={() => onSelectSave(saveInfo.file_path, false)}
+                  onClick={() => onSelectSave(saveInfo.file_path, false).catch(() => {})}
                   disabled={isLoading || Boolean(busyAction)}
                   className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition disabled:opacity-50"
                 >
@@ -483,7 +483,7 @@ export const SaveLoaderTab: React.FC<SaveLoaderTabProps> = ({
                         </button>
                       ) : (
                         <button
-                          onClick={() => onSelectSave(s.file_path, true)}
+                          onClick={() => onSelectSave(s.file_path, true).catch(() => {})}
                           disabled={isLoading || Boolean(busyAction)}
                           className="px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-200 text-slate-950 text-xs font-bold shadow-sm transition disabled:opacity-50"
                         >

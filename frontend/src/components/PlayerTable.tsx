@@ -245,6 +245,14 @@ export const PlayerTable: React.FC<PlayerTableProps> = ({
                         </button>
                       </div>
                       <div className="flex items-center gap-1 mt-1 overflow-hidden">
+                        {p.on_loan && (
+                          <span
+                            title={`Kiralık • Asıl Kulüp: ${p.loan_info?.parent_club_name || 'Bilinmiyor'} (Bitiş: ${p.loan_info?.loan_end || '?'})`}
+                            className="px-1.5 py-0.5 rounded text-[9px] leading-none font-bold border bg-sky-950/90 text-sky-300 border-sky-700/70 shrink-0"
+                          >
+                            Kiralık
+                          </span>
+                        )}
                         {p.is_injured && p.active_injury && (
                           <span
                             title={`${p.active_injury.type_name} (${p.active_injury.days_remaining_min}-${p.active_injury.days_remaining_max} gün)`}

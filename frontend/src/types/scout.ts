@@ -75,6 +75,80 @@ export interface EditableClubItem {
 
 export type SaveEditMode = 'edited_copy' | 'overwrite_backup';
 
+export interface ContractClauseItem {
+  index: number;
+  kind: number;
+  kind_label: string;
+  value: number | null;
+  parameter: number | null;
+}
+
+export interface LoanInfo {
+  parent_club_uid: number | null;
+  parent_club_name: string | null;
+  loan_start: string | null;
+  loan_end: string | null;
+  loan_wage: number;
+}
+
+export interface TransferableClub {
+  club_uid: number;
+  club_name: string;
+  short_name: string;
+  team_id: number;
+  player_count: number;
+  balance: number | null;
+}
+
+export interface SquadSwapCandidate {
+  uid: number;
+  name: string;
+  age: number;
+  ca: number;
+  pa: number;
+  natural_positions: string[];
+  wage: number;
+}
+
+export interface TrackedEditorLoan {
+  player_uid: number;
+  player_name: string;
+  age: number;
+  origin_club_uid: number | null;
+  origin_club_name: string;
+  target_club_uid: number;
+  target_club_name: string;
+  current_club_uid: number | null;
+  current_club_name: string;
+  initial_ca: number;
+  current_ca: number;
+  pa: number;
+  ca_gain: number;
+  condition: number;
+  best_role: RoleRating | null;
+  planned_return_date?: string | null;
+  game_date_sent?: string | null;
+  created_at?: string;
+  is_still_away: boolean;
+  needs_squad_repair?: boolean;
+}
+
+export interface NativeClubLoan {
+  player_uid: number;
+  player_name: string;
+  age: number;
+  ca: number;
+  pa: number;
+  direction: 'out' | 'in';
+  current_club_uid: number | null;
+  current_club_name: string;
+  parent_club_uid: number | null;
+  parent_club_name: string | null;
+  loan_start: string | null;
+  loan_end: string | null;
+  wage: number;
+}
+
 export interface PlayerSummary {
   uid: number;
   name: string;
@@ -87,6 +161,10 @@ export interface PlayerSummary {
   match_sharpness?: number;
   is_injured?: boolean;
   active_injury?: ActiveInjury | null;
+  on_loan?: boolean;
+  loan_info?: LoanInfo | null;
+  needs_squad_repair?: boolean;
+  squad_status_label?: string | null;
   projected: ProjectedAbility;
   best_role: RoleRating | null;
   personality_title: string;
@@ -119,11 +197,19 @@ export interface ProjectionViews {
 export interface PlayerDetail extends PlayerSummary {
   full_name: string;
   club_uid: number | null;
+  team_id?: number | null;
   club_balance?: number | null;
   nation_id: number | null;
   height_cm: number | null;
   left_foot: number;
   right_foot: number;
+  contract_start?: string;
+  squad_status?: number | null;
+  squad_status_label?: string | null;
+  contract_type?: number | null;
+  contract_type_label?: string | null;
+  clauses?: ContractClauseItem[];
+  has_editable_contract?: boolean;
   reputation?: {
     home: number;
     current: number;
@@ -148,6 +234,7 @@ export interface SaveFile {
 }
 
 export interface SaveInfo {
+  default_loan_end?: string | null;
   file_name: string;
   file_path: string;
   game: string;
@@ -163,11 +250,14 @@ export interface SaveInfo {
 }
 
 export interface AppStatus {
+  version?: string;
   save_loaded: boolean;
   is_loading?: boolean;
+  load_error?: string | null;
   last_loaded_mtime?: number;
   save_info: SaveInfo | null;
   managed_club?: ManagedClubInfo | null;
+  tracked_loans_count?: number;
   total_players: number;
   auto_watch: boolean;
   memory_status: {
@@ -217,7 +307,14 @@ export interface PlayerEditPayload {
   positions?: Record<string, number>;
   personality?: Record<string, number>;
   wage?: number;
+  contract_start?: string;
   contract_end?: string;
+  squad_status?: number;
+  contract_type?: number;
+  clauses?: { index: number; kind: number; value: number | null; parameter: number | null }[];
+  loan_end?: string;
+  loan_wage?: number;
+  recall_loan?: boolean;
   heal_injury?: boolean;
   club_uid?: number | null;
   club_balance?: number | null;
