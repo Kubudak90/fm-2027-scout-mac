@@ -9,6 +9,13 @@ DMG_NAME="FM-2027-Scout-Mac.dmg"
 BUILD_DIR="$DIR/build_macos"
 STAGING_DIR="$BUILD_DIR/dmg_staging"
 APP_BUNDLE="$STAGING_DIR/$APP_NAME.app"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+if ! "$PYTHON_BIN" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+    echo "Paketleme için Python 3.12 veya üstü seçin (PYTHON_BIN)." >&2
+    exit 1
+fi
+PYTHON_REAL=$("$PYTHON_BIN" -c 'import os, sys; print(os.path.realpath(sys.executable))')
+PYTHON_VERSION=$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
 
 echo "======================================================="
 echo "   📦 FM 2027 SCOUT MAC - .APP & .DMG PAKETLEYİCİ      "
@@ -21,24 +28,19 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/app/frontend"
 
 # 2. Always build fresh frontend bundle
 echo "🔨 Frontend güncel sürümü derleniyor..."
-(cd "$DIR/frontend" && (pnpm build || npm run build))
+(cd "$DIR/frontend" && CI=1 pnpm install --frozen-lockfile --fetch-timeout=30000 --fetch-retries=1 && pnpm build)
 
 # 3. Copy backend, frontend/dist, and Python site-packages into .app bundle
 echo "📂 Uygulama dosyaları ve Python kütüphaneleri paketleniyor..."
-cp -R "$DIR/backend" "$APP_BUNDLE/Contents/Resources/app/backend"
-cp -R "$DIR/frontend/dist" "$APP_BUNDLE/Contents/Resources/app/frontend/dist"
+APP_RESOURCES="$APP_BUNDLE/Contents/Resources/app"
+mkdir -p "$APP_RESOURCES/backend"
+cp "$DIR/backend/"*.py "$APP_RESOURCES/backend/"
+cp -R "$DIR/frontend/dist" "$APP_RESOURCES/frontend/dist"
 
-.venv/bin/python -m pip install -r backend/requirements.txt
-SITE_PKG=$(find "$DIR/.venv/lib" -type d -name "site-packages" | head -n 1)
-if [ -n "$SITE_PKG" ]; then
-    cp -R "$SITE_PKG" "$APP_BUNDLE/Contents/Resources/app/site-packages"
-    rm -rf "$APP_BUNDLE/Contents/Resources/app/site-packages/pip" \
-           "$APP_BUNDLE/Contents/Resources/app/site-packages/pip-"*.dist-info
-fi
-find "$APP_BUNDLE/Contents/Resources/app" -type d -name "__pycache__" -prune -exec rm -rf {} +
-
-# Detect active python executable path from .venv
-PYTHON_REAL=$(.venv/bin/python -c "import sys, os; print(os.path.realpath(sys.executable))")
+"$PYTHON_BIN" -m venv "$BUILD_DIR/venv"
+"$BUILD_DIR/venv/bin/python" -m pip --disable-pip-version-check --no-input --timeout 25 --retries 1 install \
+    --target "$APP_RESOURCES/site-packages" -r backend/requirements.txt
+find "$APP_RESOURCES" -type d -name "__pycache__" -prune -exec rm -rf {} +
 
 # 4. Create backend launcher script inside Contents/Resources/start_backend.sh
 cat << EOF > "$APP_BUNDLE/Contents/Resources/start_backend.sh"
@@ -51,15 +53,14 @@ cd "\$APP_DIR"
 export PYTHONPATH="\$APP_DIR:\$APP_DIR/site-packages"
 export PYTHONUNBUFFERED=1
 
-# Choose Python interpreter
-for PY_CANDIDATE in "$PYTHON_REAL" "/opt/homebrew/opt/python@3.15/bin/python3.15" "/opt/homebrew/opt/python@3.14/bin/python3.14" "/opt/homebrew/bin/python3" "/usr/local/bin/python3" "/usr/bin/python3"; do
-    if [ -x "\$PY_CANDIDATE" ]; then
-        PY_BIN="\$PY_CANDIDATE"
-        break
+# Bundled native extensions require the Python version used at build time.
+for PY_CANDIDATE in "$PYTHON_REAL" "/opt/homebrew/bin/python$PYTHON_VERSION" "/usr/local/bin/python$PYTHON_VERSION" "python$PYTHON_VERSION"; do
+    if command -v "\$PY_CANDIDATE" >/dev/null 2>&1; then
+        exec "\$PY_CANDIDATE" -m uvicorn backend.app:app --host 127.0.0.1 --port 7890
     fi
 done
-
-exec "\$PY_BIN" -m uvicorn backend.app:app --host 127.0.0.1 --port 7890
+echo "FM 2027 Scout için Python $PYTHON_VERSION gereklidir." >&2
+exit 1
 EOF
 chmod +x "$APP_BUNDLE/Contents/Resources/start_backend.sh"
 
@@ -406,9 +407,6 @@ cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
 </dict>
 </plist>
 EOF
-
-# Ad-hoc codesign the .app bundle so macOS launches it cleanly
-codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
 
 # Copy .app to project root as well for direct convenience
 rm -rf "$DIR/$APP_NAME.app"

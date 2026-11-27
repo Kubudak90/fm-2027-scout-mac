@@ -14,7 +14,12 @@ echo "======================================================="
 # Sanal ortam kontrolü
 if [ ! -d ".venv" ]; then
     echo "Python sanal ortamı kuruluyor..."
-    python3 -m venv .venv
+    PYTHON_BIN="${PYTHON_BIN:-python3}"
+    if ! "$PYTHON_BIN" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+        echo "Python 3.12 veya üstü seçin (PYTHON_BIN)." >&2
+        exit 1
+    fi
+    "$PYTHON_BIN" -m venv .venv
 fi
 .venv/bin/python -m pip install -r backend/requirements.txt
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
