@@ -7,6 +7,7 @@ inside Zstandard-compressed (.fm) save containers without shifting byte offsets.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import struct
 import sys
@@ -26,6 +27,7 @@ from fmsave._layouts import (
     NamePoolLayout,
     PersonBlockLayout,
     PlayerRecordLayout,
+    TacticsLayout,
     find_layout,
 )
 from fmsave._scan import decode_date
@@ -33,6 +35,7 @@ from fmsave.readers._common import (
     GAME_DB_SECTION,
     INJURY_MANAGER_SECTION,
     MISSING_REFERENCE,
+    TACTICS_SECTION,
 )
 from fmsave.readers.clubs import ClubIndex, ClubRecordSpan, find_club_layouts, own_record_spans, read_club_index
 from fmsave.readers.contracts import build_contract_decoder
@@ -49,6 +52,10 @@ from fmsave.readers.player_scan import (
     closing_person_header,
     locate_player_records,
     window_end,
+)
+from fmsave.readers.tactics import (
+    _block_starts as _tactics_block_starts,
+    _read_selection_part as _tactics_read_selection_part,
 )
 
 if sys.version_info >= (3, 14):
@@ -68,6 +75,56 @@ PERSONALITY_FIELD_ORDER: Tuple[str, ...] = (
     "temperament",
     "controversy",
 )
+
+SQUAD_STATUS_LABELS_TR: Dict[int, str] = {
+    1: "Yıldız Oyuncu (Star Player)",
+    2: "Önemli Oyuncu (Important Player)",
+    3: "İlk 11 Oyuncusu (Regular Starter)",
+    4: "Rotasyon Oyuncusu (Squad Player)",
+    5: "Hamle Oyuncusu (Impact Sub)",
+    7: "Yedek Oyuncu (Fringe Player)",
+    9: "Acil Durum Yedeği",
+    10: "A Takım Adayı (Breakthrough)",
+    11: "Gelecek Vaat Eden (Future Prospect)",
+    13: "Genç Oyuncu",
+    14: "B Takım Oyuncusu",
+    15: "Birinci Kaleci",
+    16: "Kupa Kalecisi",
+    17: "Yerli Kupa Kalecisi",
+    18: "Kıta Kupası Kalecisi",
+    20: "Yedek Kaleci",
+    21: "Acil Durum Kalecisi",
+    22: "İhtiyaç Fazlası (Surplus)",
+}
+
+CONTRACT_TYPE_LABELS_TR: Dict[int, str] = {
+    1: "Tam Zamanlı Profesyonel",
+    3: "Gençlik Sözleşmesi",
+}
+
+CLAUSE_KIND_LABELS_TR: Dict[int, str] = {
+    0x00: "Serbest Kalma Bedeli (Genel)",
+    0x01: "Küme Düşme Serbest Kalma Bedeli",
+    0x02: "Üst Lige Çıkamama Serbest Kalma",
+    0x0F: "Küme Düşme Maaş İndirimi (%)",
+    0x10: "Serbest Kalma Bedeli (Yabancı Kulüpler)",
+    0x11: "Serbest Kalma Bedeli (Üst Lig Yerli)",
+    0x12: "Serbest Kalma Bedeli (Yerli Kulüpler)",
+    0x16: "Kulüp Uzatma Opsiyonu (Yıl)",
+    0x20: "Maç Başı Ücret",
+    0x22: "Gol Yememe Primi",
+    0x25: "Milli Maç Primi",
+    0x26: "Yedek Kulübesi Ücreti",
+    0x29: "Sezonluk Gol+Asist Hedef Primi",
+}
+
+PARAM_ONLY_CLAUSE_KINDS = {0x0F, 0x16}
+TEAM_ARRAY_TRAILER_SIG = b"\xff\xff\xff\xff\xff\x00\x00\x00\x00\x64\xff"
+
+
+def default_loan_end(game_date: date) -> date:
+    season_end = date(game_date.year, 6, 30)
+    return season_end if game_date < season_end else season_end.replace(year=game_date.year + 1)
 
 
 def _clamp(val: int, lo: int, hi: int) -> int:
@@ -220,6 +277,7 @@ def repack_fm_container(
     source_path: str,
     dest_path: str,
     modified_sections: Dict[str, bytes],
+    expected_loans: Optional[Dict[int, Tuple[int, int, date]]] = None,
 ) -> Dict[str, Any]:
     """
     Repacks an `.fm` save container, replacing only `modified_sections` (e.g. `{"game_db": ...}`)
@@ -338,8 +396,19 @@ def repack_fm_container(
         # Verify container & section integrity before replacing destination
         with fmsave.open(tmp_path, strict=False) as verify_save:
             _ = verify_save.info
+            if expected_loans:
+                players = {p.uid: p for p in verify_save.players() if p.uid in expected_loans}
+                for uid, (parent, destination, end) in expected_loans.items():
+                    p = players.get(uid)
+                    if not (p and p.on_loan and p.club_uid == destination
+                            and p.loan_parent_club_uid == parent and p.loan_end == end):
+                        raise ValueError("Kiralık kaydı doğrulanamadı. Değişiklikler kaydedilmedi.")
 
-        os.replace(tmp_path, dst)
+        if dst == src:
+            os.replace(tmp_path, dst)
+        else:
+            os.link(tmp_path, dst)
+            tmp_path.unlink()
         return {
             "output_path": str(dst),
             "size_bytes": dst.stat().st_size,
@@ -486,25 +555,434 @@ def extract_club_balances_from_game_db(
 
 
 def resolve_target_save_path(source_path: str, save_mode: str) -> Tuple[str, Optional[str]]:
-    """
-    Determines output file path and optional backup path.
-    - `save_mode == "edited_copy"`: writes `<stem> (Edited).fm` (reusing if already ` (Edited).fm`).
-    - `save_mode == "overwrite_backup"`: creates `<file>.bak` backup and overwrites `source_path`.
-    """
+    """Choose a new copy or back up the current input before replacing it."""
     src = Path(source_path).resolve()
     if save_mode == "overwrite_backup":
-        bak_path = src.with_name(f"{src.name}.bak")
-        if not bak_path.exists():
-            shutil.copy2(src, bak_path)
-        return str(src), str(bak_path)
+        backup = src.with_suffix(src.suffix + ".bak")
+        number = 2
+        while True:
+            try:
+                target = backup.open("xb")
+            except FileExistsError:
+                backup = src.with_name(f"{src.name}.{number}.bak")
+                number += 1
+                continue
+            try:
+                with target, src.open("rb") as original:
+                    shutil.copyfileobj(original, target)
+            except BaseException:
+                backup.unlink()
+                raise
+            return str(src), str(backup)
 
-    # Default: "edited_copy"
-    stem = src.stem
-    if stem.endswith(" (Edited)"):
-        out = src
-    else:
-        out = src.with_name(f"{stem} (Edited){src.suffix}")
-    return str(out), None
+    stem = re.sub(r" \(Edited(?: \d+)?\)$", "", src.stem)
+    candidate = src.with_name(f"{stem} (Edited){src.suffix}")
+    number = 2
+    while candidate.exists():
+        candidate = src.with_name(f"{stem} (Edited {number}){src.suffix}")
+        number += 1
+    return str(candidate), None
+
+
+def locate_team_squad_array(
+    game_db: bytes,
+    team_selectors: List[int],
+    search_start: int,
+    search_end: int,
+) -> Tuple[int, int, List[int]]:
+    """
+    Deterministically locates a team's squad selector array in `game_db` before `name_pools`.
+    Format: <u16 count> [count * u32 selectors] <u32 cap> <u32 vcap> <4B flags> <11B trailer sig>.
+    """
+    if not team_selectors:
+        raise ValueError("Kadro tablosu konumu için takımda en az 1 oyuncu bulunmalıdır.")
+
+    sel_set = set(team_selectors)
+    sample_sels = team_selectors[: min(4, len(team_selectors))]
+    lo = max(6, search_start)
+    hi = min(len(game_db), search_end)
+    min_overlap = 1 if len(sel_set) == 1 else max(2, int(len(sel_set) * 0.7))
+    best: Optional[Tuple[int, int, int, List[int]]] = None
+
+    for sample_sel in sample_sels:
+        needle = struct.pack("<I", sample_sel)
+        pos = game_db.find(needle, lo, hi)
+        while pos >= 0:
+            for k in range(0, 260):
+                arr_start = pos - k * 4
+                if arr_start < 6:
+                    break
+                cnt = struct.unpack_from("<H", game_db, arr_start - 2)[0]
+                if not (1 <= cnt <= 260):
+                    continue
+                arr_end = arr_start + cnt * 4
+                if arr_end + 23 > hi:
+                    continue
+                if game_db[arr_end + 12 : arr_end + 18] != b"\xff\xff\xff\xff\xff\x00":
+                    continue
+                if not (15 <= game_db[arr_end + 21] <= 100) or (game_db[arr_end + 22] & 0x0f) != 0x0f:
+                    continue
+                vals = list(struct.unpack_from(f"<{cnt}I", game_db, arr_start))
+                ov = len(sel_set & set(vals))
+                if ov >= min_overlap:
+                    if ov == len(sel_set):
+                        return arr_start, cnt, vals
+                    if best is None or ov > best[0]:
+                        best = (ov, arr_start, cnt, vals)
+            pos = game_db.find(needle, pos + 1, hi)
+
+    if best is not None:
+        return best[1], best[2], best[3]
+
+    raise ValueError("Kulübün kadro dizisi veritabanında konumlandırılamadı.")
+
+
+def clean_departed_selectors_from_tactics(
+    orig_tac: bytes,
+    tactics_ops: List[Tuple[int, int, Optional[int]]],
+    layout: TacticsLayout,
+    file_name: str,
+) -> Optional[bytes]:
+    """
+    Updates or removes departed player selectors in managed-club `tactics_man` team blocks
+    and re-validates every touched block with `fmsave`'s own selection walker.
+    """
+    if not tactics_ops or not orig_tac:
+        return None
+
+    buf = bytearray(orig_tac)
+    modified_any = False
+
+    for team_id, departed_sel, replacement_sel in tactics_ops:
+        if struct.pack("<I", departed_sel) not in buf:
+            continue
+        starts = _tactics_block_starts(bytes(buf), [team_id], layout)
+        block_start = starts.get(team_id)
+        if block_start is None:
+            continue
+
+        snap = bytearray(buf)
+        try:
+            cur = block_start + 4 + len(layout.block_marker)
+            label_len = struct.unpack_from("<I", buf, cur)[0]
+            cur += 4 + label_len
+
+            # 1. Fixed selection slots (starters + subs)
+            slot_count = layout.selection_slot_count
+            for s_idx in range(slot_count):
+                s_off = cur + s_idx * 4
+                if struct.unpack_from("<I", buf, s_off)[0] == departed_sel:
+                    repl = replacement_sel if replacement_sel is not None else 0xFFFFFFFF
+                    struct.pack_into("<I", buf, s_off, repl)
+                    modified_any = True
+            cur += slot_count * 4
+            cur += len(layout.selection_end_marker)
+
+            def _patch_selector_list(pos_at: int) -> int:
+                nonlocal modified_any
+                cnt = struct.unpack_from("<I", buf, pos_at)[0]
+                items_start = pos_at + 4
+                old_items = [
+                    (buf[items_start + i * 5], struct.unpack_from("<I", buf, items_start + i * 5 + 1)[0])
+                    for i in range(cnt)
+                ]
+                if not any(sv == departed_sel for _, sv in old_items):
+                    return items_start + cnt * 5
+
+                existing_sels = {sv for _, sv in old_items if sv != departed_sel}
+                new_items: List[Tuple[int, int]] = []
+                for lead_b, sv in old_items:
+                    if sv == departed_sel:
+                        if replacement_sel is not None and replacement_sel not in existing_sels:
+                            new_items.append((lead_b, replacement_sel))
+                            existing_sels.add(replacement_sel)
+                    else:
+                        new_items.append((lead_b, sv))
+
+                packed_new = bytearray()
+                for lead_b, sv in new_items:
+                    packed_new.append(lead_b)
+                    packed_new.extend(struct.pack("<I", sv))
+                struct.pack_into("<I", buf, pos_at, len(new_items))
+                buf[items_start : items_start + cnt * 5] = packed_new
+                modified_any = True
+                return items_start + len(new_items) * 5
+
+            # 2. First & second selector lists
+            cur = _patch_selector_list(cur)
+            cur = _patch_selector_list(cur)
+
+            # 3. Single selector (1B lead + 4B sel)
+            if struct.unpack_from("<I", buf, cur + 1)[0] == departed_sel:
+                repl = replacement_sel if replacement_sel is not None else 0xFFFFFFFF
+                struct.pack_into("<I", buf, cur + 1, repl)
+                modified_any = True
+            cur += 5
+
+            # 4. Taker marker + lists
+            matched_marker = next(
+                (m for m in layout.taker_markers if bytes(buf[cur : cur + len(m)]) == m), None
+            )
+            if matched_marker is None:
+                raise ValueError("Tactic taker marker mismatch")
+            cur += len(matched_marker)
+            for _ in range(layout.taker_list_count):
+                cur = _patch_selector_list(cur)
+
+            # 5. Order marker + lists
+            cur += len(layout.order_marker)
+            for _ in range(layout.order_list_count):
+                cur = _patch_selector_list(cur)
+
+            # Verify structural integrity of patched block
+            _tactics_read_selection_part(bytes(buf), block_start, len(buf), layout, file_name)
+        except Exception:
+            buf = snap
+            modified_any = False
+
+    return bytes(buf) if modified_any else None
+
+
+def _locate_active_loan_entry(
+    orig_game_db: bytes,
+    c_dec,
+    contract_layout: ContractLayout,
+    c_offsets: List[int],
+    c_records: List[Any],
+    borrowing_club_uid: Optional[int],
+    clock: date,
+) -> Tuple[Optional[int], Optional[int]]:
+    """Returns `(chain_tag_offset, loan_block_offset)` for a live non-terms loan record, else `(None, None)`."""
+    if borrowing_club_uid is None:
+        return None, None
+    best: Optional[Tuple[Tuple[date, int], int]] = None
+    for off, rec in zip(c_offsets, c_records):
+        if rec[0] != borrowing_club_uid or rec[6]:
+            continue
+        start = rec[4]
+        if start is not None and start > clock:
+            continue
+        key = (clock if start is None else start, off)
+        if best is None or key > best[0]:
+            best = (key, off)
+    if best is None:
+        return None, None
+
+    loan_tag_off = best[1]
+    first_cand = loan_tag_off - contract_layout.tail_base_offset
+    if first_cand < 0:
+        return loan_tag_off, None
+
+    for b_cnt in range(contract_layout.loan_block_max_event_count + 1):
+        b_off = first_cand - contract_layout.tail_step_bytes * b_cnt
+        if b_off < 0 or b_off + contract_layout.tail_end_offset + 4 > len(orig_game_db):
+            break
+        if struct.unpack_from("<I", orig_game_db, b_off + contract_layout.tail_event_count_offset)[0] != b_cnt:
+            continue
+        e24 = struct.unpack_from("<I", orig_game_db, b_off + contract_layout.tail_e24_offset)[0]
+        raw_end = struct.unpack_from("<I", orig_game_db, b_off + contract_layout.tail_end_offset)[0]
+        end_d = decode_date(orig_game_db, b_off + contract_layout.tail_end_offset)
+        if e24 == 0xFFFFFFFF and (end_d is not None or raw_end == 0xFFFFFFFF):
+            return loan_tag_off, b_off
+    return loan_tag_off, None
+
+
+def _build_native_loan_splice(
+    contract_layout: ContractLayout,
+    player_selector: int,
+    dst_team_id: int,
+    loan_wage: int,
+    loan_start: date,
+    loan_end: date,
+    loan_squad_status: int,
+) -> bytes:
+    """
+    Constructs the exact 190-byte native FM loan entry (`100B sub_head + 66B loan_tail_block + 24B loan_tag_header`)
+    replacing the single `0xFF` sentinel byte at `ct_tag_off + 24` on an active parent contract.
+    """
+    clamped_wage = _clamp(loan_wage, 0, 10_000_000)
+    ss_byte = _clamp(loan_squad_status, 1, 22)
+
+    sub_head = bytearray(100)
+    sub_head[0:4] = b"\x01\x00\x00\x00"
+    sub_head[4:14] = b"\x02\x05\xb0\x0c\x00\x00\x00\x00\x00\x00"
+    sub_head[14:24] = b"\x02\x05\x8c\x0c\x00\x00\x00\x00\x00\x00"
+    sub_head[24:32] = contract_layout.tag + contract_layout.tag
+    sub_head[32] = 0x01
+    sub_head[33:46] = b"\xff" * 13
+    sub_head[46] = 0x06
+    sub_head[47] = 0x01  # recallable loan flag
+    sub_head[48:62] = b"\x00" * 14
+    sub_head[62:74] = b"\xff" * 12
+    struct.pack_into("<III", sub_head, 74, 0, 0, clamped_wage)
+    sub_head[86:98] = b"\xff" * 12
+    sub_head[98:100] = b"\x00\x00"
+
+    loan_blk = bytearray(66)
+    loan_blk[2:4] = b"\x00\x10"
+    loan_blk[8:10] = b"\xff\xff"
+    loan_blk[14:16] = b"\xff\xff"
+    loan_blk[20:28] = b"\xff" * 8  # e20=-1, e24=-1 (loan block marker)
+    encode_fm_date_into(loan_blk, 28, loan_end, preserve_slot=False)
+    encode_fm_date_into(loan_blk, 32, loan_start, preserve_slot=False)
+    loan_blk[36] = ss_byte
+    loan_blk[38] = ss_byte
+    struct.pack_into("<I", loan_blk, 42, 0)  # event_count = 0
+    encode_fm_date_into(loan_blk, 47, loan_start, preserve_slot=False)
+    loan_blk[51:55] = b"\x28\x48\x14\xff"
+
+    loan_tag = bytearray(24)
+    loan_tag[0:4] = contract_layout.tag
+    loan_tag[4] = 0x00
+    struct.pack_into("<I", loan_tag, 5, player_selector)
+    struct.pack_into("<I", loan_tag, 9, dst_team_id)
+    struct.pack_into("<I", loan_tag, 17, clamped_wage)
+    loan_tag[21:24] = b"\x01\x00\x00"
+
+    return bytes(sub_head + loan_blk + loan_tag)
+
+
+def _find_removable_loan_span(
+    orig_game_db: bytes,
+    c_offsets: List[int],
+    c_records: List[Any],
+    ct_idx: int,
+) -> Optional[Tuple[int, int]]:
+    """
+    If `ct_idx` is immediately followed by an in-place 190-byte native loan splice (`0x01 00 00 00 ...`),
+    returns `(start_off, end_off)` in `orig_game_db` to collapse back to `b"\\xff"`.
+    """
+    if ct_idx + 1 >= len(c_offsets):
+        return None
+    ct_tag = c_offsets[ct_idx]
+    next_tag = c_offsets[ct_idx + 1]
+    if not c_records[ct_idx + 1][6] and (next_tag - ct_tag) == 190:
+        if orig_game_db[ct_tag + 24 : ct_tag + 28] == b"\x01\x00\x00\x00":
+            return ct_tag + 24, next_tag + 24
+    return None
+
+
+def _patch_contract_record(
+    orig_game_db: bytes,
+    game_db_buf: bytearray,
+    c_dec,
+    contract_layout: ContractLayout,
+    tag_off: int,
+    clock: date,
+    edits: Dict[str, Any],
+    applied_changes: List[str],
+    label_prefix: str = "",
+) -> None:
+    """Applies wage, start/end dates, squad status, contract type, and clause edits to a terms contract record."""
+    if "wage" in edits and edits["wage"] is not None:
+        new_wage = _clamp(edits["wage"], 0, 10_000_000)
+        old_wage = struct.unpack_from("<I", game_db_buf, tag_off + contract_layout.wage_offset)[0]
+        if new_wage != old_wage:
+            struct.pack_into("<I", game_db_buf, tag_off + contract_layout.wage_offset, new_wage)
+            applied_changes.append(f"{label_prefix}Haftalık Maaş: €{old_wage:,} → €{new_wage:,}")
+
+    tail_off = c_dec._locate_tail(orig_game_db, tag_off)
+
+    if "contract_start" in edits and edits["contract_start"]:
+        try:
+            target_start = date.fromisoformat(str(edits["contract_start"]).strip())
+        except ValueError:
+            target_start = None
+        if target_start and date(1980, 1, 1) <= target_start <= clock:
+            start_pos = tag_off + contract_layout.start_offset
+            old_start = decode_date(game_db_buf, start_pos)
+            if old_start != target_start:
+                encode_fm_date_into(game_db_buf, start_pos, target_start)
+                if tail_off is not None:
+                    p_start_pos = tail_off + contract_layout.tail_printed_start_offset
+                    if decode_date(game_db_buf, p_start_pos) == old_start:
+                        encode_fm_date_into(game_db_buf, p_start_pos, target_start)
+                applied_changes.append(f"{label_prefix}Sözleşme Başlangıç: {old_start} → {target_start}")
+
+    if tail_off is None:
+        return
+
+    if "contract_end" in edits and edits["contract_end"]:
+        try:
+            target_end = date.fromisoformat(str(edits["contract_end"]).strip())
+        except ValueError:
+            target_end = None
+        if target_end and clock <= target_end <= date(2100, 12, 31):
+            end_date_pos = tail_off + contract_layout.tail_end_offset
+            old_end = decode_date(game_db_buf, end_date_pos)
+            if old_end != target_end:
+                encode_fm_date_into(game_db_buf, end_date_pos, target_end)
+                applied_changes.append(f"{label_prefix}Sözleşme Bitiş: {old_end} → {target_end}")
+
+    if "squad_status" in edits and edits["squad_status"] is not None:
+        new_ss = _clamp(edits["squad_status"], 1, 22)
+        if new_ss in SQUAD_STATUS_LABELS_TR:
+            ss_pos = tail_off + contract_layout.tail_squad_status_offset
+            old_ss = game_db_buf[ss_pos]
+            if new_ss != old_ss:
+                game_db_buf[ss_pos] = new_ss
+                applied_changes.append(
+                    f"{label_prefix}Kadro Statüsü: {SQUAD_STATUS_LABELS_TR.get(old_ss, old_ss)} → {SQUAD_STATUS_LABELS_TR[new_ss]}"
+                )
+
+    need_clause_area = (
+        ("contract_type" in edits and edits["contract_type"] is not None)
+        or ("clauses" in edits and isinstance(edits["clauses"], list))
+    )
+    if not need_clause_area:
+        return
+
+    clause_res = c_dec._locate_clause_base(orig_game_db, tail_off) or c_dec._locate_clause_base_fallback(
+        orig_game_db, tail_off
+    )
+    if clause_res is None:
+        return
+    c_base, c_count = clause_res
+
+    if "contract_type" in edits and edits["contract_type"] is not None:
+        new_ct = int(edits["contract_type"])
+        if new_ct in CONTRACT_TYPE_LABELS_TR and c_dec._read_head(orig_game_db, c_base) is not None:
+            ct_pos = c_base + contract_layout.head_type_offset
+            old_ct = game_db_buf[ct_pos]
+            if new_ct != old_ct:
+                game_db_buf[ct_pos] = new_ct
+                applied_changes.append(
+                    f"{label_prefix}Sözleşme Türü: {CONTRACT_TYPE_LABELS_TR.get(old_ct, old_ct)} → {CONTRACT_TYPE_LABELS_TR[new_ct]}"
+                )
+
+    if isinstance(edits.get("clauses"), list):
+        clause_edits_list: List[Dict[str, Any]] = edits["clauses"]
+        changed_clauses = 0
+        for cl_item in clause_edits_list:
+            if not isinstance(cl_item, dict) or "index" not in cl_item:
+                continue
+            c_idx = int(cl_item["index"])
+            if not (0 <= c_idx < c_count):
+                continue
+            ent_off = c_base + contract_layout.clause_entries_offset + c_idx * contract_layout.clause_entry_bytes
+            old_val, old_param, old_kind = struct.unpack_from("<IHH", game_db_buf, ent_off)
+            new_kind = int(cl_item.get("kind", old_kind))
+
+            if new_kind in PARAM_ONLY_CLAUSE_KINDS:
+                raw_val = 0xFFFFFFFF
+                raw_param = _clamp(
+                    cl_item.get("parameter") if cl_item.get("parameter") is not None else 1,
+                    1,
+                    100,
+                )
+            else:
+                v_in = cl_item.get("value")
+                raw_val = 0xFFFFFFFF if v_in is None else _clamp(v_in, 0, 1_999_999_999)
+                if new_kind in (0x29, 0x00, 0x11, 0x12) and cl_item.get("parameter") is not None:
+                    raw_param = _clamp(cl_item["parameter"], 0, 65534)
+                else:
+                    raw_param = 0xFFFF
+
+            if (raw_val, raw_param, new_kind) != (old_val, old_param, old_kind):
+                struct.pack_into("<IHH", game_db_buf, ent_off, raw_val, raw_param, new_kind)
+                changed_clauses += 1
+        if changed_clauses:
+            applied_changes.append(f"{label_prefix}{changed_clauses} sözleşme maddesi güncellendi")
 
 
 def apply_save_edits(
@@ -514,11 +992,17 @@ def apply_save_edits(
     player_edits: Optional[Dict[str, Any]] = None,
     club_uid: Optional[int] = None,
     club_balance: Optional[int] = None,
+    transfers: Optional[List[Dict[str, Any]]] = None,
+    native_loan_recalls: Optional[List[int]] = None,
+    squad_repairs: Optional[List[int]] = None,
     save_mode: str = "edited_copy",
 ) -> Dict[str, Any]:
     """
-    Applies fixed-width binary edits to a player and/or club inside an `.fm` save file,
-    repacks only modified sections, and returns a summary of all applied changes.
+    Applies fixed-width and squad-array edits inside an `.fm` save file cleanly:
+    1. Fixed-offset player, medical, contract, and clause edits (high offsets)
+    2. Club transfer / swap / editor-loan player & contract patches (high offsets)
+    3. Club Overall Balance & transfer-fee balance deltas (low offsets)
+    4. Team squad array resizes sorted in descending offset order + tactics cleanup.
     """
     t0 = time.time()
     if not os.path.exists(source_path):
@@ -547,15 +1031,20 @@ def apply_save_edits(
 
     name_pools = locate_name_pools(orig_game_db, name_pool_layout, info.file_name)
     club_index = read_club_index(orig_game_db, club_layouts, info.file_name)
+    finance_layouts = finance_layouts.for_clubs(club_index)
     player_records = locate_player_records(
         orig_game_db, name_pools.end_offset, player_layout, info.file_name
     )
+
+    c_dec = build_contract_decoder(contract_layout, club_index, clock, info.file_name)
 
     applied_changes: List[str] = []
     modified_sections: Dict[str, bytes] = {}
     need_injury_manager_sync = False
     healed_selector: Optional[int] = None
     healed_return_date: Optional[date] = None
+    balance_deltas: Dict[int, int] = {}
+    tactics_ops: List[Tuple[int, int, Optional[int]]] = []
 
     # ------------------------------------------------------------------
     # 1. Player Edits
@@ -746,10 +1235,19 @@ def apply_save_edits(
                         )
                     applied_changes.append(f"{pers_changed} kişilik özelliği güncellendi")
 
-        # Contract (Weekly Wage & End Date)
-        if ("wage" in player_edits and player_edits["wage"] is not None) or (
-            "contract_end" in player_edits and player_edits["contract_end"]
-        ):
+        # Full Contract & Active Loan Edits
+        contract_keys = (
+            "wage",
+            "contract_start",
+            "contract_end",
+            "squad_status",
+            "contract_type",
+            "clauses",
+            "loan_end",
+            "loan_wage",
+            "recall_loan",
+        )
+        if any(k in player_edits and player_edits[k] is not None for k in contract_keys):
             stored_team_id = struct.unpack_from(
                 "<I", orig_game_db, rec_offset + player_layout.team_id_offset
             )[0]
@@ -759,7 +1257,6 @@ def apply_save_edits(
                 if tf is not None:
                     player_club_uid = tf[0]
 
-            c_dec = build_contract_decoder(contract_layout, club_index, clock, info.file_name)
             chain_found = c_dec._find_chain_records(
                 orig_game_db, rec_offset, rec_win_end, is_last, pindex
             )
@@ -771,35 +1268,50 @@ def apply_save_edits(
                         (ci for ci, rec in enumerate(c_records) if rec is in_effect), None
                     )
                     if chosen_idx is not None:
-                        tag_off = c_offsets[chosen_idx]
-                        if "wage" in player_edits and player_edits["wage"] is not None:
-                            new_wage = _clamp(player_edits["wage"], 0, 10_000_000)
-                            old_wage = struct.unpack_from(
-                                "<I", game_db_buf, tag_off + contract_layout.wage_offset
-                            )[0]
-                            if new_wage != old_wage:
-                                struct.pack_into(
-                                    "<I", game_db_buf, tag_off + contract_layout.wage_offset, new_wage
-                                )
-                                applied_changes.append(
-                                    f"Haftalık Maaş: €{old_wage:,} → €{new_wage:,}"
-                                )
+                        _patch_contract_record(
+                            orig_game_db,
+                            game_db_buf,
+                            c_dec,
+                            contract_layout,
+                            c_offsets[chosen_idx],
+                            clock,
+                            player_edits,
+                            applied_changes,
+                        )
 
-                        if "contract_end" in player_edits and player_edits["contract_end"]:
+                # Native active loan block (`loan_end`, `loan_wage`, `recall_loan`)
+                if (
+                    player_edits.get("recall_loan")
+                    or player_edits.get("loan_end")
+                    or player_edits.get("loan_wage") is not None
+                ):
+                    loan_tag_off, loan_block_off = _locate_active_loan_entry(
+                        orig_game_db, c_dec, contract_layout, c_offsets, c_records, player_club_uid, clock
+                    )
+                    if loan_tag_off is not None and "loan_wage" in player_edits and player_edits["loan_wage"] is not None:
+                        new_lw = _clamp(player_edits["loan_wage"], 0, 10_000_000)
+                        old_lw = struct.unpack_from("<I", game_db_buf, loan_tag_off + contract_layout.wage_offset)[0]
+                        if new_lw != old_lw:
+                            struct.pack_into("<I", game_db_buf, loan_tag_off + contract_layout.wage_offset, new_lw)
+                            applied_changes.append(f"Kiralık Haftalık Maaş: €{old_lw:,} → €{new_lw:,}")
+
+                    if loan_block_off is not None and (player_edits.get("recall_loan") or player_edits.get("loan_end")):
+                        target_lend: Optional[date] = None
+                        if player_edits.get("recall_loan"):
+                            target_lend = clock + timedelta(days=1)
+                        elif player_edits.get("loan_end"):
                             try:
-                                target_end = date.fromisoformat(str(player_edits["contract_end"]).strip())
+                                target_lend = date.fromisoformat(str(player_edits["loan_end"]).strip())
                             except ValueError:
-                                target_end = None
-                            if target_end and clock <= target_end <= date(2100, 12, 31):
-                                tail_off = c_dec._locate_tail(orig_game_db, tag_off)
-                                if tail_off is not None:
-                                    end_date_pos = tail_off + contract_layout.tail_end_offset
-                                    old_end = decode_date(game_db_buf, end_date_pos)
-                                    if old_end != target_end:
-                                        encode_fm_date_into(game_db_buf, end_date_pos, target_end)
-                                        applied_changes.append(
-                                            f"Sözleşme Bitiş: {old_end} → {target_end}"
-                                        )
+                                target_lend = None
+                        if target_lend and clock <= target_lend <= date(2100, 12, 31):
+                            lend_pos = loan_block_off + contract_layout.tail_end_offset
+                            old_lend = decode_date(game_db_buf, lend_pos)
+                            if old_lend != target_lend:
+                                encode_fm_date_into(game_db_buf, lend_pos, target_lend)
+                                applied_changes.append(
+                                    f"Kiralık Bitiş Tarihi: {old_lend} → {target_lend}"
+                                )
 
         # Heal Active Injury (Fixed-size 1-day recovery across `game_db` + `injury_manager`)
         if player_edits.get("heal_injury"):
@@ -848,33 +1360,607 @@ def apply_save_edits(
                         )
 
     # ------------------------------------------------------------------
-    # 2. Club Overall Balance Edit
+    # 1B. Native Loan Recalls (`recall_loan` in batch, fixed-offset)
     # ------------------------------------------------------------------
-    if club_uid is not None and club_balance is not None:
-        bal_offset = finance_layouts.sponsors.balance_offset
-        if bal_offset is not None:
-            spans = own_record_spans(orig_game_db, club_index, club_layouts.records)
-            target_span = next((sp for sp in spans if sp.club_uid == club_uid), None)
-            if target_span is not None:
-                located = locate_finance_chain(orig_game_db, target_span, finance_layouts.chains)
-                if located is not None:
-                    head, row_count, _ = located
-                    sp_res = _inspect_sponsor_chain(
-                        orig_game_db,
-                        head + finance_layouts.chains.row_bytes * row_count,
-                        target_span.record_end,
-                        finance_layouts.sponsors,
+    if native_loan_recalls:
+        target_recall_date = clock + timedelta(days=1)
+        for r_uid in native_loan_recalls:
+            pos_idx = player_records.position_by_uid.get(r_uid)
+            if pos_idx is None:
+                continue
+            r_off = player_records.record_offsets[pos_idx]
+            r_pidx = player_records.pindexes[pos_idx]
+            r_is_last = (pos_idx + 1 == len(player_records.record_offsets))
+            r_win_end = window_end(player_records, pos_idx, len(orig_game_db))
+            stored_tid = struct.unpack_from("<I", orig_game_db, r_off + player_layout.team_id_offset)[0]
+            if stored_tid == MISSING_REFERENCE:
+                continue
+            tf = club_index.affiliate_team_to_club.get(stored_tid) or club_index.team_to_club.get(stored_tid)
+            if tf is None:
+                continue
+            ch_found = c_dec._find_chain_records(orig_game_db, r_off, r_win_end, r_is_last, r_pidx)
+            if ch_found is None:
+                continue
+            c_offs, c_recs = ch_found
+            _, l_blk_off = _locate_active_loan_entry(
+                orig_game_db, c_dec, contract_layout, c_offs, c_recs, tf[0], clock
+            )
+            if l_blk_off is not None:
+                lend_pos = l_blk_off + contract_layout.tail_end_offset
+                old_lend = decode_date(game_db_buf, lend_pos)
+                if old_lend != target_recall_date:
+                    encode_fm_date_into(game_db_buf, lend_pos, target_recall_date)
+                    applied_changes.append(f"Kiralık dönüş tarihi 1 güne çekildi (UID {r_uid}: {target_recall_date})")
+
+    # ------------------------------------------------------------------
+    # 2. Club Transfers, 1-to-1 Swaps & Native Loans / Recalls (High offsets first!)
+    # ------------------------------------------------------------------
+    team_squad_edits: Dict[int, Dict[str, Any]] = {}  # team_id -> {"arr_start": int, "orig_cnt": int, "vals": List[int], "removed": set[int]}
+    player_splices: List[Tuple[int, int, bytes]] = []  # (start_off, end_off, replacement_bytes) inside high player_records
+
+    expected_loans: Dict[int, Tuple[int, int, date]] = {}
+    if transfers or squad_repairs:
+        # Build quick team_id -> list[selector] index from orig_game_db once
+        selectors_by_team: Dict[int, List[int]] = {}
+        for idx_p, roff in enumerate(player_records.record_offsets):
+            tid_val = struct.unpack_from("<I", orig_game_db, roff + player_layout.team_id_offset)[0]
+            if tid_val != MISSING_REFERENCE:
+                selectors_by_team.setdefault(tid_val, []).append(player_records.pindexes[idx_p] + 1)
+
+        orig_team_arrays: Dict[int, Optional[Tuple[int, int, List[int]]]] = {}
+
+        def _get_orig_team_array(tid: int) -> Optional[Tuple[int, int, List[int]]]:
+            if tid not in orig_team_arrays:
+                sels_for_tid = selectors_by_team.get(tid, [])
+                if not sels_for_tid:
+                    orig_team_arrays[tid] = None
+                else:
+                    try:
+                        orig_team_arrays[tid] = locate_team_squad_array(
+                            orig_game_db, sels_for_tid, 1_000_000, name_pools.end_offset
+                        )
+                    except ValueError:
+                        orig_team_arrays[tid] = None
+            return orig_team_arrays[tid]
+
+        def _team_currently_contains(tid: int, sel: int) -> bool:
+            if tid in team_squad_edits:
+                return sel in team_squad_edits[tid]["vals"]
+            orig_arr = _get_orig_team_array(tid)
+            return bool(orig_arr is not None and sel in orig_arr[2])
+
+        def _club_own_team_ids(c_uid: Optional[int]) -> List[int]:
+            if c_uid is None:
+                return []
+            c_obj = club_index.club_by_uid.get(c_uid)
+            if c_obj is None:
+                return []
+            own = [t.team_id for t in c_obj.teams if not t.is_affiliate]
+            return own if own else [t.team_id for t in c_obj.teams]
+
+        def _ensure_team_mutation(tid: int) -> Dict[str, Any]:
+            if tid not in team_squad_edits:
+                sels_for_tid = selectors_by_team.get(tid, [])
+                orig_arr = _get_orig_team_array(tid)
+                if orig_arr is None:
+                    arr_start, orig_cnt, vals = locate_team_squad_array(
+                        orig_game_db, sels_for_tid, 1_000_000, name_pools.end_offset
                     )
-                    if sp_res is not None:
-                        lo_b, hi_b = finance_layouts.chains.balance_range
-                        clamped_bal = _clamp(club_balance, lo_b, min(hi_b, 1_999_999_999))
-                        bal_pos = sp_res.suffix_start + bal_offset
-                        old_bal = struct.unpack_from("<i", game_db_buf, bal_pos)[0]
-                        if clamped_bal != old_bal:
-                            struct.pack_into("<i", game_db_buf, bal_pos, clamped_bal)
-                            applied_changes.append(
-                                f"Kulüp Bakiyesi: €{old_bal:,} → €{clamped_bal:,}"
-                            )
+                else:
+                    arr_start, orig_cnt, vals = orig_arr
+                team_squad_edits[tid] = {
+                    "arr_start": arr_start,
+                    "orig_cnt": orig_cnt,
+                    "vals": list(vals),
+                    "removed": set(),
+                }
+            return team_squad_edits[tid]
+
+        def _resolve_club_primary_team(c_uid: int) -> Tuple[Any, int]:
+            c_obj = club_index.club_by_uid.get(c_uid)
+            if c_obj is None:
+                raise ValueError(f"Hedef kulüp veritabanında bulunamadı (UID: {c_uid}).")
+            primary_tid = next((t.team_id for t in c_obj.teams if not t.is_affiliate), None)
+            if primary_tid is None and c_obj.teams:
+                primary_tid = c_obj.teams[0].team_id
+            if primary_tid is None:
+                raise ValueError(f"{c_obj.name} kulübünün aktif takım kaydı bulunamadı.")
+            return c_obj, primary_tid
+
+        def _prepare_contract_for_move(
+            p_uid: int,
+            fallback_name: str,
+        ) -> Tuple[int, int, int, int, Optional[int], int, int, Optional[int], int, Optional[Tuple[int, int]]]:
+            pos_i = player_records.position_by_uid.get(p_uid)
+            if pos_i is None:
+                raise ValueError(f"Oyuncu veritabanında bulunamadı (UID: {p_uid}).")
+            r_off = player_records.record_offsets[pos_i]
+            pidx = player_records.pindexes[pos_i]
+            p_sel = pidx + 1
+            is_lst = (pos_i + 1 == len(player_records.record_offsets))
+            r_wend = window_end(player_records, pos_i, len(orig_game_db))
+            cur_tid = struct.unpack_from("<I", orig_game_db, r_off + player_layout.team_id_offset)[0]
+            if cur_tid == MISSING_REFERENCE:
+                raise ValueError(
+                    f"{fallback_name} şu anda kulüpsüz (Free Agent) görünüyor; yalnızca kulüp sözleşmesi olan oyuncular transfer edilebilir."
+                )
+            tf = club_index.affiliate_team_to_club.get(cur_tid) or club_index.team_to_club.get(cur_tid)
+            if tf is None:
+                raise ValueError(f"{fallback_name} oyuncusunun mevcut kulübü çözümlenemedi.")
+            cur_cuid = tf[0]
+
+            ch_found = c_dec._find_chain_records(orig_game_db, r_off, r_wend, is_lst, pidx)
+            if ch_found is None:
+                raise ValueError(f"{fallback_name} için düzenlenebilir sözleşme kaydı bulunamadı.")
+            c_offs, c_recs = ch_found
+            terms_candidates = [
+                (ci, rec)
+                for ci, rec in enumerate(c_recs)
+                if rec[6] and rec[4] is not None and rec[4] <= clock
+            ]
+            # Prefer owning club's terms record when relocating/recalling
+            chosen = next(
+                ((ci, rec) for ci, rec in reversed(terms_candidates) if rec[0] == cur_cuid),
+                None,
+            )
+            if chosen is None:
+                in_eff = c_dec._in_effect_record(c_recs, cur_cuid)
+                if in_eff is not None and in_eff[6]:
+                    ci_e = next((ci for ci, r in enumerate(c_recs) if r is in_eff), None)
+                    if ci_e is not None:
+                        chosen = (ci_e, in_eff)
+                elif terms_candidates:
+                    chosen = terms_candidates[-1]
+
+            if chosen is None:
+                raise ValueError(f"{fallback_name} oyuncusunun kontrat bloğu şartsız görünüyor; kalıcı transfer desteklenmiyor.")
+
+            ct_idx, ct_rec = chosen
+            ct_tag_off = c_offs[ct_idx]
+            loan_tag_off, loan_blk_off = _locate_active_loan_entry(
+                orig_game_db, c_dec, contract_layout, c_offs, c_recs, cur_cuid, clock
+            )
+            rem_span = _find_removable_loan_span(orig_game_db, c_offs, c_recs, ct_idx) if loan_blk_off is not None else None
+            return (
+                r_off,
+                p_sel,
+                cur_tid,
+                cur_cuid,
+                loan_blk_off,
+                ct_tag_off,
+                ct_rec[2],
+                (ct_rec[0] if ct_rec else cur_cuid),
+                ct_idx,
+                rem_span,
+            )
+
+        for tr in (transfers or ()):
+            p_uid = int(tr["player_uid"])
+            dst_club_uid = int(tr["target_club_uid"])
+            dst_club_obj, dst_team_id = _resolve_club_primary_team(dst_club_uid)
+
+            p_label = str(tr.get("player_name") or f"Oyuncu #{p_uid}")
+            (
+                r_off,
+                p_sel,
+                src_team_id,
+                src_club_uid,
+                loan_blk_off,
+                ct_tag_off,
+                ct_old_team_id,
+                ct_old_club_uid,
+                _,
+                rem_loan_span,
+            ) = _prepare_contract_for_move(p_uid, p_label)
+
+            if src_club_uid == dst_club_uid and loan_blk_off is None:
+                raise ValueError(f"{p_label} zaten {dst_club_obj.name} kulübünde.")
+
+            src_club_name = (
+                club_index.club_by_uid[src_club_uid].name
+                if src_club_uid in club_index.club_by_uid
+                else f"Kulüp #{src_club_uid}"
+            )
+            mode_tr = str(tr.get("mode") or "permanent")
+
+            if mode_tr in ("editor_loan", "loan"):
+                # Native in-game FM loan splice (`on_loan = True`, parent club retains contract AND squad array entry!)
+                if loan_blk_off is not None:
+                    raise ValueError(
+                        f"{p_label} zaten kiralıkta; önce geri çağırın veya kiralık sözleşmesini düzenleyin."
+                    )
+                if orig_game_db[ct_tag_off + 24] != 0xFF:
+                    raise ValueError(
+                        f"{p_label} oyuncusunun sözleşme zincirinde boş kiralık yuvası bulunamadı."
+                    )
+
+                raw_le = tr.get("loan_end") or tr.get("planned_return_date")
+                target_loan_end = default_loan_end(clock)
+                if raw_le:
+                    try:
+                        target_loan_end = date.fromisoformat(str(raw_le).strip())
+                    except ValueError as exc:
+                        raise ValueError("Geçerli bir kiralık bitiş tarihi seçin.") from exc
+                    if target_loan_end <= clock:
+                        raise ValueError(f"Kiralık bitişi oyun tarihinden ({clock}) sonra olmalıdır.")
+
+                ct_tail_off = c_dec._locate_tail(orig_game_db, ct_tag_off)
+                if ct_tail_off is not None:
+                    parent_end = decode_date(orig_game_db, ct_tail_off + contract_layout.tail_end_offset)
+                    if parent_end is not None and parent_end < target_loan_end:
+                        raise ValueError(f"Kiralık bitişi ana sözleşmenin bitişini ({parent_end}) aşamaz.")
+
+                expected_loans[p_uid] = (src_club_uid, dst_club_uid, target_loan_end)
+                loan_wage = _clamp(int(tr["wage"]) if tr.get("wage") is not None else 0, 0, 10_000_000)
+                loan_ss = _clamp(int(tr.get("squad_status") or 1), 1, 22)
+
+                struct.pack_into("<I", game_db_buf, r_off + player_layout.team_id_offset, dst_team_id)
+                splice_bytes = _build_native_loan_splice(
+                    contract_layout, p_sel, dst_team_id, loan_wage, clock, target_loan_end, loan_ss
+                )
+                player_splices.append((ct_tag_off + 24, ct_tag_off + 25, splice_bytes))
+
+                # FM invariant: a loaned-out player MUST stay in his parent club's team squad array
+                # so that when the loan expires in-game, FM's squad screen still lists him at the parent club.
+                if not any(_team_currently_contains(t_own, p_sel) for t_own in _club_own_team_ids(src_club_uid)):
+                    src_mut = _ensure_team_mutation(src_team_id)
+                    if p_sel not in src_mut["vals"]:
+                        src_mut["vals"].append(p_sel)
+
+                dst_mut = _ensure_team_mutation(dst_team_id)
+                if p_sel not in dst_mut["vals"]:
+                    dst_mut["vals"].append(p_sel)
+                tactics_ops.append((src_team_id, p_sel, None))
+
+                applied_changes.append(
+                    f"Resmi Kiralık Gönderildi: {p_label} ({src_club_name} → {dst_club_obj.name}, Bitiş: {target_loan_end}, Kiralık Maaşı: €{loan_wage:,}/hf)"
+                )
+                continue
+
+            if mode_tr == "recall":
+                if loan_blk_off is None or ct_old_club_uid != dst_club_uid:
+                    raise ValueError("Aktif kiralık sözleşmesi ve oyuncunun ana kulübü doğrulanamadı.")
+                parent_tid = ct_old_team_id if ct_old_team_id else dst_team_id
+                if not selectors_by_team.get(parent_tid) and dst_team_id != parent_tid:
+                    parent_tid = dst_team_id
+
+                # Prefer whichever parent-club team squad array already holds `p_sel` (e.g. U19/Reserve or First Team)
+                if not _team_currently_contains(parent_tid, p_sel):
+                    existing_parent_tid = next(
+                        (t_own for t_own in _club_own_team_ids(dst_club_uid) if _team_currently_contains(t_own, p_sel)),
+                        None,
+                    )
+                    if existing_parent_tid is not None:
+                        parent_tid = existing_parent_tid
+
+                if rem_loan_span is not None:
+                    struct.pack_into("<I", game_db_buf, r_off + player_layout.team_id_offset, parent_tid)
+                    player_splices.append((rem_loan_span[0], rem_loan_span[1], b"\xff"))
+
+                    src_mut = _ensure_team_mutation(src_team_id)
+                    src_mut["vals"] = [v for v in src_mut["vals"] if v != p_sel]
+                    src_mut["removed"].add(p_sel)
+                    if not _team_currently_contains(parent_tid, p_sel):
+                        parent_mut = _ensure_team_mutation(parent_tid)
+                        parent_mut["vals"].append(p_sel)
+                    tactics_ops.append((src_team_id, p_sel, None))
+
+                    applied_changes.append(
+                        f"Kiralıktan Anında Döndürüldü: {p_label} ({src_club_name} → {dst_club_obj.name})"
+                    )
+                else:
+                    # Ensure parent squad array holds `p_sel` even on 1-day native expiration!
+                    if not _team_currently_contains(parent_tid, p_sel):
+                        parent_mut = _ensure_team_mutation(parent_tid)
+                        parent_mut["vals"].append(p_sel)
+                    target_1d = clock + timedelta(days=1)
+                    encode_fm_date_into(
+                        game_db_buf, loan_blk_off + contract_layout.tail_end_offset, target_1d
+                    )
+                    applied_changes.append(
+                        f"Kiralık 1 Güne Çekildi: {p_label} ({src_club_name} → {dst_club_obj.name}, Dönüş: {target_1d})"
+                    )
+                continue
+
+            swap_uid_raw = tr.get("swap_player_uid")
+            swap_info = None
+            if swap_uid_raw is not None:
+                swap_uid = int(swap_uid_raw)
+                if swap_uid == p_uid:
+                    raise ValueError("Aynı oyuncu kendisiyle takas edilemez.")
+                swap_label = str(tr.get("swap_player_name") or f"Oyuncu #{swap_uid}")
+                swap_info = _prepare_contract_for_move(swap_uid, swap_label)
+                if swap_info[3] != dst_club_uid or swap_info[4] is not None:
+                    raise ValueError("Takas oyuncusu hedef kulübün kiralık olmayan kadrosunda olmalıdır.")
+
+            # High-offset patch: Primary Player team + join date + contract team/start/terms
+            struct.pack_into("<I", game_db_buf, r_off + player_layout.team_id_offset, dst_team_id)
+            encode_fm_date_into(game_db_buf, r_off + player_layout.club_join_date_offset, clock)
+
+            struct.pack_into("<I", game_db_buf, ct_tag_off + contract_layout.team_id_offset, dst_team_id)
+            old_ct_start = decode_date(game_db_buf, ct_tag_off + contract_layout.start_offset)
+            if not tr.get("preserve_contract_start", False):
+                encode_fm_date_into(game_db_buf, ct_tag_off + contract_layout.start_offset, clock)
+
+            ct_tail_off = c_dec._locate_tail(orig_game_db, ct_tag_off)
+            if ct_tail_off is not None:
+                if not tr.get("preserve_contract_start", False):
+                    pstart_pos = ct_tail_off + contract_layout.tail_printed_start_offset
+                    if decode_date(game_db_buf, pstart_pos) == old_ct_start:
+                        encode_fm_date_into(game_db_buf, pstart_pos, clock)
+                cl_res = c_dec._locate_clause_base(orig_game_db, ct_tail_off) or c_dec._locate_clause_base_fallback(
+                    orig_game_db, ct_tail_off
+                )
+                if cl_res is not None:
+                    marker_pos = cl_res[0] + contract_layout.clause_ff_offset
+                    if bytes(game_db_buf[marker_pos : marker_pos + 4]) != b"\xff\xff\xff\xff":
+                        if struct.unpack_from("<I", game_db_buf, marker_pos)[0] == ct_old_team_id:
+                            struct.pack_into("<I", game_db_buf, marker_pos, dst_team_id)
+
+            # If player had an active native loan, collapse its 190-byte splice cleanly (or expire it)
+            if loan_blk_off is not None:
+                if rem_loan_span is not None:
+                    player_splices.append((rem_loan_span[0], rem_loan_span[1], b"\xff"))
+                else:
+                    encode_fm_date_into(
+                        game_db_buf, loan_blk_off + contract_layout.tail_end_offset, clock - timedelta(days=1)
+                    )
+                parent_teams_to_clean = set(_club_own_team_ids(ct_old_club_uid))
+                if ct_old_team_id:
+                    parent_teams_to_clean.add(ct_old_team_id)
+                for pt_id in parent_teams_to_clean:
+                    if pt_id != src_team_id and pt_id != dst_team_id and _team_currently_contains(pt_id, p_sel):
+                        parent_mut = _ensure_team_mutation(pt_id)
+                        parent_mut["vals"] = [v for v in parent_mut["vals"] if v != p_sel]
+                        parent_mut["removed"].add(p_sel)
+
+            _patch_contract_record(
+                orig_game_db,
+                game_db_buf,
+                c_dec,
+                contract_layout,
+                ct_tag_off,
+                clock,
+                {
+                    k: tr[k]
+                    for k in ("wage", "contract_start", "contract_end", "squad_status")
+                    if k in tr and tr[k] is not None
+                },
+                applied_changes,
+                label_prefix=f"{p_label} • ",
+            )
+
+            if mode_tr == "recall":
+                applied_changes.append(
+                    f"Kulübe Geri Çağrıldı: {p_label} ({src_club_name} → {dst_club_obj.name})"
+                )
+            else:
+                applied_changes.append(
+                    f"Kalıcı Transfer: {p_label} ({src_club_name} → {dst_club_obj.name})"
+                )
+
+            # Update squad array mutations
+            src_mut = _ensure_team_mutation(src_team_id)
+            dst_mut = _ensure_team_mutation(dst_team_id)
+            src_mut["vals"] = [v for v in src_mut["vals"] if v != p_sel]
+            src_mut["removed"].add(p_sel)
+            if p_sel not in dst_mut["vals"]:
+                dst_mut["vals"].append(p_sel)
+
+            swap_sel: Optional[int] = None
+            if swap_info is not None:
+                (
+                    s_off,
+                    swap_sel,
+                    s_src_tid,
+                    s_src_cuid,
+                    s_loan_blk,
+                    s_ct_off,
+                    s_old_tid,
+                    s_old_cuid,
+                    _,
+                    s_rem_span,
+                ) = swap_info
+                swap_label = str(tr.get("swap_player_name") or f"Oyuncu #{swap_uid_raw}")
+                struct.pack_into("<I", game_db_buf, s_off + player_layout.team_id_offset, src_team_id)
+                encode_fm_date_into(game_db_buf, s_off + player_layout.club_join_date_offset, clock)
+                struct.pack_into("<I", game_db_buf, s_ct_off + contract_layout.team_id_offset, src_team_id)
+                old_s_start = decode_date(game_db_buf, s_ct_off + contract_layout.start_offset)
+                encode_fm_date_into(game_db_buf, s_ct_off + contract_layout.start_offset, clock)
+                s_tail_off = c_dec._locate_tail(orig_game_db, s_ct_off)
+                if s_tail_off is not None:
+                    s_pstart = s_tail_off + contract_layout.tail_printed_start_offset
+                    if decode_date(game_db_buf, s_pstart) == old_s_start:
+                        encode_fm_date_into(game_db_buf, s_pstart, clock)
+                    s_cl_res = c_dec._locate_clause_base(orig_game_db, s_tail_off) or c_dec._locate_clause_base_fallback(
+                        orig_game_db, s_tail_off
+                    )
+                    if s_cl_res is not None:
+                        s_marker_pos = s_cl_res[0] + contract_layout.clause_ff_offset
+                        if bytes(game_db_buf[s_marker_pos : s_marker_pos + 4]) != b"\xff\xff\xff\xff":
+                            if struct.unpack_from("<I", game_db_buf, s_marker_pos)[0] == s_old_tid:
+                                struct.pack_into("<I", game_db_buf, s_marker_pos, src_team_id)
+                if s_loan_blk is not None:
+                    if s_rem_span is not None:
+                        player_splices.append((s_rem_span[0], s_rem_span[1], b"\xff"))
+                    else:
+                        encode_fm_date_into(
+                            game_db_buf, s_loan_blk + contract_layout.tail_end_offset, clock - timedelta(days=1)
+                        )
+                    s_parent_teams = set(_club_own_team_ids(s_old_cuid))
+                    if s_old_tid:
+                        s_parent_teams.add(s_old_tid)
+                    for sp_tid in s_parent_teams:
+                        if sp_tid != s_src_tid and sp_tid != src_team_id and _team_currently_contains(sp_tid, swap_sel):
+                            s_parent_mut = _ensure_team_mutation(sp_tid)
+                            s_parent_mut["vals"] = [v for v in s_parent_mut["vals"] if v != swap_sel]
+                            s_parent_mut["removed"].add(swap_sel)
+                s_mut = _ensure_team_mutation(s_src_tid)
+                s_mut["vals"] = [v for v in s_mut["vals"] if v != swap_sel]
+                s_mut["removed"].add(swap_sel)
+                if swap_sel not in src_mut["vals"]:
+                    src_mut["vals"].append(swap_sel)
+                tactics_ops.append((s_src_tid, swap_sel, p_sel if s_src_tid == dst_team_id else None))
+                applied_changes.append(f"Takas Karşılığı: {swap_label} ({dst_club_obj.name} → {src_club_name})")
+
+            tactics_ops.append((src_team_id, p_sel, swap_sel))
+
+            fee = int(tr.get("transfer_fee") or 0)
+            if fee > 0:
+                balance_deltas[dst_club_uid] = balance_deltas.get(dst_club_uid, 0) - fee
+                receive_cuid = ct_old_club_uid if (loan_blk_off is not None and ct_old_club_uid) else src_club_uid
+                if receive_cuid != dst_club_uid:
+                    balance_deltas[receive_cuid] = balance_deltas.get(receive_cuid, 0) + fee
+
+        # Repair orphaned players whose `player.team_id` (or parent club while on loan) is missing their selector
+        if squad_repairs:
+            person_dec_lazy = None
+            for rep_uid in dict.fromkeys(int(u) for u in squad_repairs):
+                pos_i = player_records.position_by_uid.get(rep_uid)
+                if pos_i is None:
+                    continue
+                r_off = player_records.record_offsets[pos_i]
+                pidx = player_records.pindexes[pos_i]
+                p_sel = pidx + 1
+                cur_tid = struct.unpack_from("<I", game_db_buf, r_off + player_layout.team_id_offset)[0]
+                if cur_tid == MISSING_REFERENCE:
+                    continue
+                tf = club_index.affiliate_team_to_club.get(cur_tid) or club_index.team_to_club.get(cur_tid)
+                if tf is None:
+                    continue
+                cur_cuid = tf[0]
+                cur_cobj = club_index.club_by_uid.get(cur_cuid)
+                cur_cname = cur_cobj.name if cur_cobj is not None else f"Kulüp #{cur_cuid}"
+
+                if person_dec_lazy is None:
+                    person_dec_lazy = build_person_block_decoder(
+                        person_layout, name_pools, club_index, clock, info.file_name
+                    )
+                is_lst = (pos_i + 1 == len(player_records.record_offsets))
+                r_wend = window_end(player_records, pos_i, len(orig_game_db))
+                p_tup = person_dec_lazy.decode(
+                    orig_game_db, r_off + person_layout.window_start_offset, r_wend
+                )
+                rep_name = (p_tup[0] if p_tup and p_tup[0] else None) or f"Oyuncu #{rep_uid}"
+
+                if not _team_currently_contains(cur_tid, p_sel):
+                    cur_mut = _ensure_team_mutation(cur_tid)
+                    if p_sel not in cur_mut["vals"]:
+                        cur_mut["vals"].append(p_sel)
+                        applied_changes.append(f"Kadro Dizisine Eklendi: {rep_name} → {cur_cname}")
+
+                # If currently out on loan, also verify parent club's squad array holds `p_sel`
+                ch_found = c_dec._find_chain_records(orig_game_db, r_off, r_wend, is_lst, pidx)
+                if ch_found is not None:
+                    c_offs, c_recs = ch_found
+                    _, l_blk = _locate_active_loan_entry(
+                        orig_game_db, c_dec, contract_layout, c_offs, c_recs, cur_cuid, clock
+                    )
+                    if l_blk is not None:
+                        in_eff = c_dec._in_effect_record(c_recs, cur_cuid)
+                        if in_eff is not None and in_eff[0] is not None and in_eff[0] != cur_cuid:
+                            p_cuid = in_eff[0]
+                            p_tid = in_eff[2]
+                            own_tids = _club_own_team_ids(p_cuid)
+                            if not any(_team_currently_contains(ot, p_sel) for ot in own_tids):
+                                target_ptid = p_tid if p_tid in own_tids and selectors_by_team.get(p_tid) else (
+                                    next((ot for ot in own_tids if selectors_by_team.get(ot)), None)
+                                )
+                                if target_ptid is not None:
+                                    p_mut = _ensure_team_mutation(target_ptid)
+                                    if p_sel not in p_mut["vals"]:
+                                        p_mut["vals"].append(p_sel)
+                                        p_cname = (
+                                            club_index.club_by_uid[p_cuid].name
+                                            if p_cuid in club_index.club_by_uid
+                                            else f"Kulüp #{p_cuid}"
+                                        )
+                                        applied_changes.append(
+                                            f"Ana Kulüp Kadro Dizisine Eklendi: {rep_name} → {p_cname}"
+                                        )
+
+    # Apply high-offset player loan splices in DESCENDING offset order BEFORE lower-offset finance & squad resizes!
+    if player_splices:
+        for sp_start, sp_end, sp_bytes in sorted(player_splices, key=lambda x: x[0], reverse=True):
+            game_db_buf[sp_start:sp_end] = sp_bytes
+
+    # ------------------------------------------------------------------
+    # 3. Club Overall Balance Edits & Transfer-Fee Balance Deltas (BEFORE squad resizes!)
+    # ------------------------------------------------------------------
+    if (club_uid is not None and club_balance is not None) or balance_deltas:
+        bal_offset = finance_layouts.sponsors.balance_offset
+        if bal_offset is None:
+            raise ValueError("Bu kayıt sürümünde kulüp bakiyesi düzenlenemiyor.")
+        spans = own_record_spans(orig_game_db, club_index, club_layouts.records)
+        span_by_uid = {sp.club_uid: sp for sp in spans}
+        lo_b, hi_b = finance_layouts.chains.balance_range
+
+        target_uids = set(balance_deltas.keys())
+        if club_uid is not None and club_balance is not None:
+            target_uids.add(club_uid)
+
+        for t_cuid in sorted(target_uids):
+            target_span = span_by_uid.get(t_cuid)
+            if target_span is None:
+                raise ValueError(f"Kulüp bakiyesi doğrulanamadı (UID {t_cuid}).")
+            located = locate_finance_chain(orig_game_db, target_span, finance_layouts.chains)
+            if located is None:
+                raise ValueError(f"Kulüp bakiyesi doğrulanamadı (UID {t_cuid}).")
+            head, row_count, _ = located
+            sp_res = _inspect_sponsor_chain(
+                orig_game_db,
+                head + finance_layouts.chains.row_bytes * row_count,
+                target_span.record_end,
+                finance_layouts.sponsors,
+            )
+            if sp_res is None:
+                raise ValueError(f"Kulüp bakiyesi doğrulanamadı (UID {t_cuid}).")
+            bal_pos = sp_res.suffix_start + bal_offset
+            old_bal = struct.unpack_from("<i", game_db_buf, bal_pos)[0]
+            if t_cuid == club_uid and club_balance is not None:
+                new_bal = club_balance + balance_deltas.get(t_cuid, 0)
+            else:
+                new_bal = old_bal + balance_deltas.get(t_cuid, 0)
+            clamped_bal = _clamp(new_bal, lo_b, min(hi_b, 1_999_999_999))
+            if t_cuid in balance_deltas and clamped_bal != new_bal:
+                raise ValueError("Bonservis bedeli kulüp bakiyesinin kayıt sınırını aşıyor.")
+            if clamped_bal != old_bal:
+                struct.pack_into("<i", game_db_buf, bal_pos, clamped_bal)
+                c_name = club_index.club_by_uid[t_cuid].name if t_cuid in club_index.club_by_uid else f"Kulüp #{t_cuid}"
+                applied_changes.append(
+                    f"{c_name} Kasa Bakiyesi: €{old_bal:,} → €{clamped_bal:,}"
+                )
+
+    # ------------------------------------------------------------------
+    # 4. Resize Team Squad Arrays in DESCENDING Byte-Offset Order
+    # ------------------------------------------------------------------
+    if team_squad_edits:
+        ordered_muts = sorted(
+            team_squad_edits.values(), key=lambda m: m["arr_start"], reverse=True
+        )
+        for mut in ordered_muts:
+            arr_start = mut["arr_start"]
+            orig_cnt = mut["orig_cnt"]
+            new_vals = mut["vals"]
+            removed = mut["removed"]
+
+            if not new_vals:
+                raise ValueError("Bir takımın kadrosu tamamen boşaltılamaz (en az 1 oyuncu kalmalıdır).")
+
+            cap_pos = arr_start + orig_cnt * 4
+            cap, vcap = struct.unpack_from("<II", game_db_buf, cap_pos)
+            if cap in removed:
+                replacement_cap = next((v for v in new_vals if v != vcap), new_vals[0])
+                struct.pack_into("<I", game_db_buf, cap_pos, replacement_cap)
+                cap = replacement_cap
+            if vcap in removed:
+                replacement_vcap = next((v for v in new_vals if v != cap), 0xFFFFFFFF)
+                struct.pack_into("<I", game_db_buf, cap_pos + 4, replacement_vcap)
+
+            struct.pack_into("<H", game_db_buf, arr_start - 2, len(new_vals))
+            game_db_buf[arr_start : arr_start + orig_cnt * 4] = struct.pack(
+                f"<{len(new_vals)}I", *new_vals
+            )
 
     if not applied_changes:
         return {
@@ -886,6 +1972,22 @@ def apply_save_edits(
         }
 
     modified_sections[GAME_DB_SECTION] = bytes(game_db_buf)
+
+    # ------------------------------------------------------------------
+    # 5. Clean Departed Managed-Club Selectors from `tactics_man`
+    # ------------------------------------------------------------------
+    if tactics_ops and TACTICS_SECTION in idx.sections:
+        try:
+            tac_schema = info.section_schemas.get(TACTICS_SECTION)
+            tac_layout = find_layout(TacticsLayout, TACTICS_SECTION, tac_schema, build).layout
+            orig_tac = _container.read_section(idx, TACTICS_SECTION)
+            updated_tac = clean_departed_selectors_from_tactics(
+                orig_tac, tactics_ops, tac_layout, info.file_name
+            )
+            if updated_tac is not None:
+                modified_sections[TACTICS_SECTION] = updated_tac
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # 3. Synchronize `injury_manager.dat` Return Dates if Injury Healed
@@ -937,7 +2039,7 @@ def apply_save_edits(
     # 4. Repack Container Safely
     # ------------------------------------------------------------------
     out_path, backup_path = resolve_target_save_path(source_path, save_mode)
-    repack_info = repack_fm_container(source_path, out_path, modified_sections)
+    repack_info = repack_fm_container(source_path, out_path, modified_sections, expected_loans)
 
     return {
         "changed": True,

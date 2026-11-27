@@ -5,7 +5,8 @@ Provides REST API for live memory inspection, save file parsing, scouting, and f
 """
 import os
 import subprocess
-from typing import Optional, List, Dict, Any
+from datetime import datetime
+from typing import Optional, List, Dict, Any, Literal
 from fastapi import FastAPI, HTTPException, Query, Body, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -17,7 +18,7 @@ from backend.save_editor import apply_save_edits
 from backend.memory_reader import MacMemoryReader
 from backend.scout_engine import build_player_projection_views
 
-app = FastAPI(title="FM 2027 Scout Mac", version="1.0.0")
+app = FastAPI(title="FM 2027 Scout Mac", version="1.3.3")
 
 # Enable CORS for local dev servers
 app.add_middleware(
@@ -79,7 +80,14 @@ class PlayerEditRequest(BaseModel):
     personality: Optional[Dict[str, int]] = None
     reputation: Optional[Dict[str, int]] = None
     wage: Optional[int] = None
+    contract_start: Optional[str] = None
     contract_end: Optional[str] = None
+    squad_status: Optional[int] = None
+    contract_type: Optional[int] = None
+    clauses: Optional[List[Dict[str, Any]]] = None
+    loan_end: Optional[str] = None
+    loan_wage: Optional[int] = None
+    recall_loan: Optional[bool] = False
     heal_injury: Optional[bool] = False
     club_uid: Optional[int] = None
     club_balance: Optional[int] = None
@@ -88,6 +96,29 @@ class PlayerEditRequest(BaseModel):
 
 class ClubBalanceEditRequest(BaseModel):
     balance: int
+    save_mode: str = "edited_copy"  # 'edited_copy' | 'overwrite_backup'
+
+
+class TransferPlayerRequest(BaseModel):
+    mode: Literal["permanent", "swap", "editor_loan", "loan", "recall"] = "permanent"  # 'permanent' | 'swap' | 'editor_loan' | 'loan' | 'recall'
+    target_club_uid: int
+    swap_player_uid: Optional[int] = None
+    transfer_fee: int = 0
+    wage: Optional[int] = None
+    contract_end: Optional[str] = None
+    squad_status: Optional[int] = None
+    loan_return_date: Optional[str] = None
+    save_mode: str = "edited_copy"  # 'edited_copy' | 'overwrite_backup'
+
+
+class RecallLoansRequest(BaseModel):
+    player_uids: List[int]
+    instant: bool = True
+    save_mode: str = "edited_copy"  # 'edited_copy' | 'overwrite_backup'
+
+
+class SquadRepairRequest(BaseModel):
+    player_uids: List[int]
     save_mode: str = "edited_copy"  # 'edited_copy' | 'overwrite_backup'
 
 
@@ -113,13 +144,15 @@ def get_status():
     """Returns application status, active save info, and memory reader status."""
     mem_status = mem_reader.attempt_connect()
     return {
-        "version": "1.3.0",
+        "version": "1.3.3",
         "editor_enabled": True,
         "save_loaded": bool(save_mgr.current_save_path),
         "is_loading": save_mgr.is_loading,
+        "load_error": save_mgr.load_error,
         "last_loaded_mtime": save_mgr.last_loaded_mtime,
         "save_info": save_mgr.current_save_info,
         "managed_club": save_mgr.managed_club,
+        "tracked_loans_count": len(save_mgr.tracked_loans),
         "total_players": len(save_mgr.players),
         "auto_watch": save_mgr.auto_watch_enabled,
         "memory_status": mem_status
@@ -295,6 +328,35 @@ def get_clubs_finances():
     }
 
 
+@app.get("/api/clubs/transferable")
+def get_transferable_clubs():
+    """Returns clubs eligible as destination or source for transfers, swaps, and editor-loans."""
+    return {
+        "managed_club": save_mgr.managed_club,
+        "clubs": save_mgr.transferable_clubs,
+    }
+
+
+@app.get("/api/clubs/{club_uid}/squad")
+def get_club_squad_for_swap(club_uid: int):
+    """Returns non-loaned contracted players at a club for 1-to-1 swap selection."""
+    squad = [
+        {
+            "uid": p["uid"],
+            "name": p["name"],
+            "age": p["age"],
+            "ca": p["ca"],
+            "pa": p["pa"],
+            "natural_positions": p["natural_positions"],
+            "wage": p.get("wage", 0),
+        }
+        for p in save_mgr.players
+        if p.get("club_uid") == club_uid and not p.get("on_loan") and p.get("has_editable_contract")
+    ]
+    squad.sort(key=lambda item: (item["ca"] or 0), reverse=True)
+    return {"club_uid": club_uid, "players": squad}
+
+
 @app.post("/api/players/search")
 def search_players(req: SearchRequest):
     """Searches and filters indexed players with rapid response."""
@@ -321,6 +383,8 @@ def search_players(req: SearchRequest):
         results = [p for p in results if "free agent" in p["club_name"].lower() or "kulüpsüz" in p["club_name"].lower()]
     elif req.preset == "injured":
         results = [p for p in results if p.get("is_injured")]
+    elif req.preset == "on_loan":
+        results = [p for p in results if p.get("on_loan")]
 
     if req.injured_only:
         results = [p for p in results if p.get("is_injured")]
@@ -455,6 +519,10 @@ def search_players(req: SearchRequest):
             "match_sharpness": p.get("match_sharpness", 100),
             "is_injured": p.get("is_injured", False),
             "active_injury": p.get("active_injury"),
+            "on_loan": p.get("on_loan", False),
+            "loan_info": p.get("loan_info"),
+            "needs_squad_repair": p.get("needs_squad_repair", False),
+            "squad_status_label": p.get("squad_status_label"),
             "projected": p["projected"],
             "best_role": get_matched_role(p),
             "personality_title": p["personality_title"],
@@ -503,7 +571,8 @@ def edit_player_in_save(uid: int, req: PlayerEditRequest):
     for field_name in (
         "ca", "pa", "condition", "match_sharpness", "left_foot", "right_foot",
         "attributes", "hidden", "positions", "personality", "reputation",
-        "wage", "contract_end", "heal_injury"
+        "wage", "contract_start", "contract_end", "squad_status", "contract_type",
+        "clauses", "loan_end", "loan_wage", "recall_loan", "heal_injury"
     ):
         val = getattr(req, field_name, None)
         if val is not None:
@@ -590,6 +659,261 @@ def edit_club_balance_in_save(club_uid: int, req: ClubBalanceEditRequest):
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Kulüp bütçesi düzenlenirken hata oluştu: {str(e)}")
+
+
+@app.post("/api/editor/transfer/{uid}")
+def transfer_player_in_save(uid: int, req: TransferPlayerRequest):
+    """Transfers, swaps, or sends a player on a tracked development loan inside the active .fm save file."""
+    if not save_mgr.current_save_path or not os.path.exists(save_mgr.current_save_path):
+        raise HTTPException(status_code=400, detail="Aktif bir kayıt dosyası (.fm) yüklü değil.")
+
+    player = save_mgr.players_by_uid.get(uid)
+    if not player:
+        raise HTTPException(status_code=404, detail="Oyuncu bulunamadı.")
+
+    mode = req.mode
+    is_loan_mode = mode in ("editor_loan", "loan")
+    save_mode = req.save_mode if req.save_mode in ("edited_copy", "overwrite_backup") else "edited_copy"
+
+    swap_player = None
+    if mode == "swap":
+        if not req.swap_player_uid:
+            raise HTTPException(status_code=400, detail="Takas için hedef kulüpten bir oyuncu seçmelisiniz.")
+        swap_player = save_mgr.players_by_uid.get(req.swap_player_uid)
+        if not swap_player:
+            raise HTTPException(status_code=404, detail="Takas edilecek hedef oyuncu bulunamadı.")
+
+    transfer_item: Dict[str, Any] = {
+        "mode": mode,
+        "player_uid": uid,
+        "player_name": player["name"],
+        "target_club_uid": req.target_club_uid,
+        "transfer_fee": max(0, req.transfer_fee or 0),
+        "wage": req.wage,
+        "contract_end": None if is_loan_mode else req.contract_end,
+        "loan_end": req.loan_return_date if is_loan_mode else None,
+        "planned_return_date": req.loan_return_date if is_loan_mode else None,
+        "squad_status": req.squad_status if req.squad_status is not None else (1 if is_loan_mode else None),
+    }
+    if swap_player:
+        transfer_item["swap_player_uid"] = swap_player["uid"]
+        transfer_item["swap_player_name"] = swap_player["name"]
+
+    snapshot_origin = {
+        "origin_club_uid": player.get("club_uid"),
+        "origin_club_name": player.get("club_name"),
+        "origin_wage": player.get("wage", 0),
+        "origin_contract_end": (
+            player.get("contract_end") if player.get("contract_end") != "Bilinmiyor" else None
+        ),
+        "origin_squad_status": player.get("squad_status"),
+        "initial_ca": player.get("ca", 0),
+        "pa": player.get("pa", 0),
+        "age": player.get("age", 0),
+        "player_name": player.get("name"),
+        "planned_return_date": req.loan_return_date,
+    }
+
+    try:
+        with save_mgr._lock:
+            res = apply_save_edits(
+                save_mgr.current_save_path,
+                transfers=[transfer_item],
+                save_mode=save_mode,
+            )
+            if res["changed"]:
+                save_mgr.register_custom_file(res["output_path"])
+                info = save_mgr.load_save(res["output_path"])
+            else:
+                info = save_mgr.current_save_info
+
+            updated_player = save_mgr.players_by_uid.get(uid)
+            if res["changed"] and updated_player:
+                if is_loan_mode and snapshot_origin["origin_club_uid"] is not None:
+                    actual_loan_end = (updated_player.get("loan_info") or {}).get("loan_end")
+                    save_mgr.upsert_tracked_loan({
+                        **snapshot_origin,
+                        "player_uid": uid,
+                        "planned_return_date": actual_loan_end or req.loan_return_date,
+                        "target_club_uid": req.target_club_uid,
+                        "target_club_name": updated_player.get("club_name"),
+                        "game_date_sent": (info or {}).get("game_date"),
+                        "created_at": datetime.now().strftime("%d.%m.%Y %H:%M"),
+                    })
+                elif uid in save_mgr.tracked_loans:
+                    tracked_origin = save_mgr.tracked_loans[uid].get("origin_club_uid")
+                    if updated_player.get("club_uid") == tracked_origin and not updated_player.get("on_loan"):
+                        save_mgr.remove_tracked_loan(uid)
+
+            player_payload = (
+                {**updated_player, "projection_views": build_player_projection_views(updated_player)}
+                if updated_player
+                else None
+            )
+
+        return {
+            "success": True,
+            "changed": res["changed"],
+            "applied_changes": res["applied_changes"],
+            "output_path": res["output_path"],
+            "output_file_name": os.path.basename(res["output_path"]),
+            "backup_path": res.get("backup_path"),
+            "elapsed_seconds": res["elapsed_seconds"],
+            "save_info": info,
+            "managed_club": save_mgr.managed_club,
+            "tracked_loans_count": len(save_mgr.tracked_loans),
+            "player": player_payload,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Transfer işlemi sırasında hata oluştu: {str(e)}")
+
+
+@app.get("/api/editor/loans")
+def list_editor_and_native_loans():
+    """Returns tracked editor development loans and native in-game loans for the managed club."""
+    return save_mgr.get_enriched_loans()
+
+
+@app.post("/api/editor/loans/recall")
+def recall_loans(req: RecallLoansRequest):
+    """Recalls selected tracked editor-loans back to their origin club and/or shortens native FM loans to 1 day."""
+    if not save_mgr.current_save_path or not os.path.exists(save_mgr.current_save_path):
+        raise HTTPException(status_code=400, detail="Aktif bir kayıt dosyası (.fm) yüklü değil.")
+
+    save_mode = req.save_mode if req.save_mode in ("edited_copy", "overwrite_backup") else "edited_copy"
+    recall_transfers: List[Dict[str, Any]] = []
+    native_recalls: List[int] = []
+    recalled_editor_uids: List[int] = []
+
+    for p_uid in dict.fromkeys(req.player_uids):
+        cur_p = save_mgr.players_by_uid.get(p_uid)
+        if p_uid in save_mgr.tracked_loans:
+            entry = save_mgr.tracked_loans[p_uid]
+            origin_cuid = entry.get("origin_club_uid")
+            if not (cur_p and cur_p.get("on_loan")
+                    and cur_p.get("club_uid") == entry.get("target_club_uid")
+                    and origin_cuid is not None
+                    and (cur_p.get("loan_info") or {}).get("parent_club_uid") == origin_cuid):
+                continue
+            if req.instant:
+                recall_transfers.append({
+                    "mode": "recall",
+                    "player_uid": p_uid,
+                    "player_name": cur_p["name"],
+                    "target_club_uid": origin_cuid,
+                })
+            else:
+                native_recalls.append(p_uid)
+            recalled_editor_uids.append(p_uid)
+        elif cur_p and cur_p.get("on_loan"):
+            parent_cuid = (cur_p.get("loan_info") or {}).get("parent_club_uid")
+            if req.instant and parent_cuid is not None:
+                recall_transfers.append({
+                    "mode": "recall",
+                    "player_uid": p_uid,
+                    "player_name": cur_p.get("name"),
+                    "target_club_uid": parent_cuid,
+                })
+            else:
+                native_recalls.append(p_uid)
+
+    if not recall_transfers and not native_recalls and not recalled_editor_uids:
+        raise HTTPException(status_code=400, detail="Geri çağrılacak uygun bir kiralık oyuncu bulunamadı.")
+
+    try:
+        with save_mgr._lock:
+            res: Dict[str, Any] = {
+                "changed": False,
+                "applied_changes": [],
+                "output_path": save_mgr.current_save_path,
+                "elapsed_seconds": 0.0,
+            }
+            if recall_transfers or native_recalls:
+                res = apply_save_edits(
+                    save_mgr.current_save_path,
+                    transfers=recall_transfers or None,
+                    native_loan_recalls=native_recalls or None,
+                    save_mode=save_mode,
+                )
+                if res["changed"]:
+                    save_mgr.register_custom_file(res["output_path"])
+                    save_mgr.load_save(res["output_path"])
+
+            for p_uid in recalled_editor_uids:
+                updated = save_mgr.players_by_uid.get(p_uid)
+                if updated and not updated.get("on_loan"):
+                    save_mgr.remove_tracked_loan(p_uid)
+
+        return {
+            "success": True,
+            "changed": res["changed"],
+            "applied_changes": res["applied_changes"],
+            "output_path": res["output_path"],
+            "output_file_name": os.path.basename(res["output_path"]),
+            "elapsed_seconds": res["elapsed_seconds"],
+            "loans": save_mgr.get_enriched_loans(),
+            "save_info": save_mgr.current_save_info,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Geri çağırma işlemi sırasında hata oluştu: {str(e)}")
+
+
+@app.delete("/api/editor/loans/{uid}")
+def untrack_editor_loan(uid: int):
+    """Removes a tracked editor loan entry without modifying the save file."""
+    removed = save_mgr.remove_tracked_loan(uid)
+    return {"success": True, "removed": removed, "loans": save_mgr.get_enriched_loans()}
+
+
+@app.post("/api/editor/squad-repair")
+def repair_squad_arrays(req: SquadRepairRequest):
+    """Re-inserts orphaned player selectors into their club/parent team's squad array."""
+    if not save_mgr.current_save_path or not os.path.exists(save_mgr.current_save_path):
+        raise HTTPException(status_code=400, detail="Aktif bir kayıt dosyası (.fm) yüklü değil.")
+
+    target_uids = list(dict.fromkeys(int(u) for u in req.player_uids))
+    if not target_uids:
+        raise HTTPException(status_code=400, detail="Onarılacak en az bir oyuncu seçilmelidir.")
+
+    save_mode = req.save_mode if req.save_mode in ("edited_copy", "overwrite_backup") else "edited_copy"
+
+    try:
+        with save_mgr._lock:
+            res = apply_save_edits(
+                save_mgr.current_save_path,
+                squad_repairs=target_uids,
+                save_mode=save_mode,
+            )
+            if res["changed"]:
+                save_mgr.register_custom_file(res["output_path"])
+                save_mgr.load_save(res["output_path"])
+
+            single_player = None
+            if len(target_uids) == 1:
+                up = save_mgr.players_by_uid.get(target_uids[0])
+                if up:
+                    single_player = {**up, "projection_views": build_player_projection_views(up)}
+
+        return {
+            "success": True,
+            "changed": res["changed"],
+            "applied_changes": res["applied_changes"],
+            "output_path": res["output_path"],
+            "output_file_name": os.path.basename(res["output_path"]),
+            "backup_path": res.get("backup_path"),
+            "elapsed_seconds": res["elapsed_seconds"],
+            "loans": save_mgr.get_enriched_loans(),
+            "save_info": save_mgr.current_save_info,
+            "player": single_player,
+        }
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Kadro dizisi onarılırken hata oluştu: {str(e)}")
 
 
 # Serve frontend static assets if built
