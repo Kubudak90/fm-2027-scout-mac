@@ -1,4 +1,4 @@
-# FM 2027 Scout (macOS) — v1.3.0
+# FM 2027 Scout (macOS) — v1.3.3
 
 **Football Manager 2027** ve **2026** kayıt dosyalarını (`.fm`) doğrudan okuyan yerel macOS uygulaması. Oyuncuların CA/PA değerlerini, gizli özelliklerini, taktiksel rol uyumlarını ve zirve projeksiyonlarını gösterir; kayıt dosyasını düzenleyip yeniden paketleyebilir.
 
@@ -8,9 +8,9 @@
 
 1. [Releases](../../releases) sayfasından `FM-2027-Scout-Mac.dmg` dosyasını indirin.
 2. DMG'yi açıp `FM 2027 Scout.app` uygulamasını `Applications` klasörüne sürükleyin. Eski bir sürüm kuruluysa üzerine yazın.
-3. Uygulamayı açın. Kayıtlarınızı kendisi bulur ve en son kaydı yükler.
+3. Uygulamayı açın. Bulunan en yeni kayıt otomatik yüklenir. Gerekirse **Kayıtlar** sekmesinden dosyayı seçin.
 
-Uygulama imzasızdır. macOS ilk açılışta engellerse uygulamaya sağ tıklayıp **Aç**'ı seçin.
+Yerel paketin derlendiği Python sürümünün (ana ve alt sürüm) ve mimarinin çalıştırılan Mac’te de bulunması gerekir. Python paketleri uygulamanın içindedir.
 
 ## v1.1.0'dan bu yana yenilikler
 
@@ -23,7 +23,7 @@ Uygulama imzasızdır. macOS ilk açılışta engellerse uygulamaya sağ tıklay
 
 ### Oyuncu keşfi
 - 27.000+ oyunculuk veritabanında isim, kulüp, mevki, yaş, CA, PA, rol uyumu ve gizli özelliklere göre filtreleme.
-- Hazır filtreler: harika çocuklar, kelepir yetenekler, demir adamlar, büyük maç oyuncuları, boştakiler, sakatlar.
+- Hazır filtreler: harika çocuklar, kelepir yetenekler, demir adamlar, büyük maç oyuncuları, boştakiler, sakatlar ve kiralık oyuncular.
 - Türkçe karakter ve aksan duyarsız arama (`leao`, `cubarsi`, `baris`).
 - İzleme listesi: yıldızladığınız oyuncuları tek listede görün.
 
@@ -41,16 +41,28 @@ Uygulama imzasızdır. macOS ilk açılışta engellerse uygulamaya sağ tıklay
 ![Kayıt editörü](docs/editor.png)
 
 - CA, PA, tüm teknik/zihinsel/fiziksel/kalecilik özellikleri, gizli özellikler ve mevki puanları.
-- Kondisyon, maç keskinliği, ayak kullanımı, maaş, sözleşme bitiş tarihi.
+- Kondisyon, maç keskinliği ve ayak kullanımı.
+- Düzenlenebilir sözleşmelerde maaş, başlangıç ve bitiş tarihleri, kadro statüsü, sözleşme türü ve mevcut sözleşme maddeleri.
+- Aktif kiralık sözleşmelerde kiralık maaşı ve bitiş tarihi.
 - Aktif sakatlığı iyileştirme.
 - **Kulüp Kasası:** yönettiğiniz kulübün ya da başka bir kulübün kasa bakiyesini değiştirme.
 - Tek tıkla işlemler: tam kondisyon, tam potansiyele ulaştır, tüm özellikler +2 ve benzerleri.
+
+### Transfer, takas ve kiralık
+
+- Oyuncu kartında **Editör → Transfer & Kiralık** sekmesinden uygun bir hedef kulüp seçin. Kalıcı transferde maaş, kadro statüsü, sözleşme bitişi ve bonservis düzenlenebilir. Bire bir takasta ayrıca hedef kulübün kiralık olmayan, düzenlenebilir sözleşmeli oyuncularından birini seçin.
+- **Kiralık Gönder & Takibe Al**, ana kulübün sözleşmesini koruyarak oyun içi kiralık kaydı açar. Kiralık bitişi oyun tarihinden sonra ve ana sözleşmenin bitişini aşmayacak şekilde seçilir. Varsayılan tarih bir sonraki 30 Haziran’dır.
+- Üst çubuktaki **Kiralık Merkezi**, editörle gönderilen oyuncuların CA gelişimini ve yönetilen kulübün gelen veya giden oyun içi kiralıklarını gösterir. Takipten kaldırma yalnızca yerel takip kaydını siler.
+- Geri çağırma, tanınan editör kiralıklarını ana kulübe hemen döndürebilir. Diğer desteklenen kayıtlarda kiralık bitişi oyun tarihinden bir gün sonrasına alınır.
+- **Kadroda Görünmeyenleri Onar**, doğrulanabilen kadro dizisine eksik oyuncu kaydını yeniden ekler. Birden fazla kadro dizisi eşleştiğinde uygulama düzenlemeyi durdurur.
+
+### Düzenlenen kaydı yazma
 
 İki kayıt modu vardır:
 
 | Mod | Ne yapar |
 | --- | --- |
-| Güvenli kopya (önerilen) | Değişiklikleri `… (Edited).fm` adıyla ayrı bir dosyaya yazar. Asıl kaydınıza dokunmaz. |
+| Güvenli kopya (önerilen) | Değişiklikleri `… (Edited).fm` adıyla ayrı bir dosyaya yazar. Ad doluysa numaralı yeni bir kopya oluşturur. |
 | Yedek al ve üzerine yaz | Önce `.bak` yedeği alır, sonra asıl kaydı günceller. |
 
 Değişiklikleri görmek için Football Manager'da düzenlenen kaydı yeniden yükleyin.
@@ -64,17 +76,28 @@ Değişiklikleri görmek için Football Manager'da düzenlenen kaydı yeniden y�
 
 ## Kaynak koddan çalıştırma
 
-Gereksinimler: macOS 12+, Python 3, Node.js + pnpm, Xcode komut satırı araçları (`swiftc`).
+Gereksinimler: macOS 12+, Python 3.12+, Node.js + pnpm, Xcode komut satırı araçları (`swiftc`).
 
 ```bash
-# Geliştirme: sunucuyu başlatır ve tarayıcıda açar
-./run.sh
+# Sunucuyu başlatın ve tarayıcıda açın.
+PYTHON_BIN=python3.12 ./run.sh
 
-# .app ve .dmg paketi üretir
-./build_dmg.sh
+# Worktree veya proje dizininde yerel .app ve .dmg üretin.
+PYTHON_BIN=python3.12 ./build_dmg.sh
 ```
 
-`build_dmg.sh` arayüzü derler, Swift ile yerel pencere kabuğunu ve uygulama ikonunu oluşturur, ardından `FM 2027 Scout.app` ile `FM-2027-Scout-Mac.dmg` dosyalarını üretir.
+`PYTHON_BIN` belirtilmezse betikler `python3` kullanır. `build_dmg.sh` arayüz bağımlılıklarını kilit dosyasından kurar, Swift ile yerel pencere kabuğunu ve simgeyi derler, ardından `FM 2027 Scout.app` ile `FM-2027-Scout-Mac.dmg` dosyalarını üretir. Bunlar yerel derleme çıktılarıdır.
+
+### Doğrulama
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt httpx
+.venv/bin/python -m unittest discover -s tests -v
+(cd frontend && pnpm install --frozen-lockfile && pnpm exec tsc -b && pnpm build)
+```
+
+Backend testleri sentetik verilerle REST akışlarını, sözleşme ve kadro düzenlemelerini, yedeklemeyi ve FMF dosyasını yeniden paketleme kontrollerini sınar.
 
 ## Mimari
 
