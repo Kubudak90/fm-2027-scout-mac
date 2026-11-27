@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 # ==============================================================================
 # FM 2027 Scout Mac - Başlatıcı Script
 # ==============================================================================
@@ -14,18 +15,14 @@ echo "======================================================="
 if [ ! -d ".venv" ]; then
     echo "Python sanal ortamı kuruluyor..."
     python3 -m venv .venv
-    source .venv/bin/activate
-    pip install -r backend/requirements.txt
-else
-    source .venv/bin/activate
 fi
+.venv/bin/python -m pip install -r backend/requirements.txt
+(cd frontend && pnpm install --frozen-lockfile && pnpm build)
 
-# Port kontrolü ve temizliği (7890)
 PORT=7890
-PID_OCCUPIED=$(lsof -ti :$PORT)
-if [ ! -z "$PID_OCCUPIED" ]; then
-    echo "Port $PORT kullanımda, temizleniyor (PID: $PID_OCCUPIED)..."
-    kill -9 $PID_OCCUPIED 2>/dev/null || true
+if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null; then
+    echo "$PORT portu kullanımda. Açık Scout penceresini veya bu porttaki sunucuyu kapatın." >&2
+    exit 1
 fi
 
 echo "🚀 Scout Sunucusu başlatılıyor: http://127.0.0.1:$PORT"
@@ -35,4 +32,4 @@ echo "Tarayıcınız otomatik olarak açılacaktır..."
 (sleep 2 && open "http://127.0.0.1:$PORT") &
 
 # Sunucuyu başlat
-python -m uvicorn backend.app:app --host 127.0.0.1 --port $PORT
+exec .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port $PORT
