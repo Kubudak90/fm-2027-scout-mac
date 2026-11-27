@@ -185,7 +185,7 @@ class SaveManager:
                     "parent_club_name": li.get("parent_club_name"),
                     "loan_start": li.get("loan_start"),
                     "loan_end": li.get("loan_end"),
-                    "wage": p.get("wage", 0),
+                    "wage": li.get("loan_wage", 0),
                 })
 
         return {

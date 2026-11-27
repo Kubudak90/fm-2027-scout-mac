@@ -773,78 +773,67 @@ def transfer_player_in_save(uid: int, req: TransferPlayerRequest):
 @app.get("/api/editor/loans")
 def list_editor_and_native_loans():
     """Returns tracked editor development loans and native in-game loans for the managed club."""
-    return save_mgr.get_enriched_loans()
+    with save_mgr._lock:
+        return save_mgr.get_enriched_loans()
 
 
 @app.post("/api/editor/loans/recall")
 def recall_loans(req: RecallLoansRequest):
-    """Recalls selected tracked editor-loans back to their origin club and/or shortens native FM loans to 1 day."""
-    if not save_mgr.current_save_path or not os.path.exists(save_mgr.current_save_path):
-        raise HTTPException(status_code=400, detail="Aktif bir kayıt dosyası (.fm) yüklü değil.")
-
+    """Recalls active loans, falling back to a one-day expiry where needed."""
     save_mode = req.save_mode if req.save_mode in ("edited_copy", "overwrite_backup") else "edited_copy"
-    recall_transfers: List[Dict[str, Any]] = []
-    native_recalls: List[int] = []
-    recalled_editor_uids: List[int] = []
-
-    for p_uid in dict.fromkeys(req.player_uids):
-        cur_p = save_mgr.players_by_uid.get(p_uid)
-        if p_uid in save_mgr.tracked_loans:
-            entry = save_mgr.tracked_loans[p_uid]
-            origin_cuid = entry.get("origin_club_uid")
-            if not (cur_p and cur_p.get("on_loan")
-                    and cur_p.get("club_uid") == entry.get("target_club_uid")
-                    and origin_cuid is not None
-                    and (cur_p.get("loan_info") or {}).get("parent_club_uid") == origin_cuid):
-                continue
-            if req.instant:
-                recall_transfers.append({
-                    "mode": "recall",
-                    "player_uid": p_uid,
-                    "player_name": cur_p["name"],
-                    "target_club_uid": origin_cuid,
-                })
-            else:
-                native_recalls.append(p_uid)
-            recalled_editor_uids.append(p_uid)
-        elif cur_p and cur_p.get("on_loan"):
-            parent_cuid = (cur_p.get("loan_info") or {}).get("parent_club_uid")
-            if req.instant and parent_cuid is not None:
-                recall_transfers.append({
-                    "mode": "recall",
-                    "player_uid": p_uid,
-                    "player_name": cur_p.get("name"),
-                    "target_club_uid": parent_cuid,
-                })
-            else:
-                native_recalls.append(p_uid)
-
-    if not recall_transfers and not native_recalls and not recalled_editor_uids:
-        raise HTTPException(status_code=400, detail="Geri çağrılacak uygun bir kiralık oyuncu bulunamadı.")
 
     try:
         with save_mgr._lock:
-            res: Dict[str, Any] = {
-                "changed": False,
-                "applied_changes": [],
-                "output_path": save_mgr.current_save_path,
-                "elapsed_seconds": 0.0,
-            }
-            if recall_transfers or native_recalls:
-                res = apply_save_edits(
-                    save_mgr.current_save_path,
-                    transfers=recall_transfers or None,
-                    native_loan_recalls=native_recalls or None,
-                    save_mode=save_mode,
-                )
-                if res["changed"]:
-                    save_mgr.register_custom_file(res["output_path"])
-                    save_mgr.load_save(res["output_path"])
+            source = save_mgr.current_save_path
+            if not source or not os.path.exists(source):
+                raise HTTPException(status_code=400, detail="Aktif bir kayıt dosyası (.fm) yüklü değil.")
 
-            for p_uid in recalled_editor_uids:
-                updated = save_mgr.players_by_uid.get(p_uid)
-                if updated and not updated.get("on_loan"):
-                    save_mgr.remove_tracked_loan(p_uid)
+            recall_transfers: List[Dict[str, Any]] = []
+            native_recalls: List[int] = []
+            recalled_editor_uids: List[int] = []
+
+            for uid in dict.fromkeys(req.player_uids):
+                player = save_mgr.players_by_uid.get(uid)
+                if not player or not player.get("on_loan"):
+                    continue
+
+                # The loaded save determines active loans. A tracker entry may refer to another career.
+                parent_uid = (player.get("loan_info") or {}).get("parent_club_uid")
+                tracked = save_mgr.tracked_loans.get(uid)
+                if (tracked and parent_uid is not None
+                        and parent_uid == tracked.get("origin_club_uid")
+                        and player.get("club_uid") == tracked.get("target_club_uid")):
+                    recalled_editor_uids.append(uid)
+
+                if req.instant and parent_uid is not None:
+                    recall_transfers.append({
+                        "mode": "recall",
+                        "player_uid": uid,
+                        "player_name": player["name"],
+                        "target_club_uid": parent_uid,
+                    })
+                else:
+                    native_recalls.append(uid)
+
+            if not recall_transfers and not native_recalls:
+                raise HTTPException(status_code=400, detail="Geri çağrılacak uygun bir kiralık oyuncu bulunamadı.")
+
+            res = apply_save_edits(
+                source,
+                transfers=recall_transfers or None,
+                native_loan_recalls=native_recalls or None,
+                save_mode=save_mode,
+            )
+            if res["changed"]:
+                save_mgr.register_custom_file(res["output_path"])
+                save_mgr.load_save(res["output_path"])
+                for uid in recalled_editor_uids:
+                    updated = save_mgr.players_by_uid.get(uid)
+                    if updated and not updated.get("on_loan"):
+                        save_mgr.remove_tracked_loan(uid)
+
+            loans = save_mgr.get_enriched_loans()
+            save_info = save_mgr.current_save_info
 
         return {
             "success": True,
@@ -853,9 +842,11 @@ def recall_loans(req: RecallLoansRequest):
             "output_path": res["output_path"],
             "output_file_name": os.path.basename(res["output_path"]),
             "elapsed_seconds": res["elapsed_seconds"],
-            "loans": save_mgr.get_enriched_loans(),
-            "save_info": save_mgr.current_save_info,
+            "loans": loans,
+            "save_info": save_info,
         }
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -865,8 +856,9 @@ def recall_loans(req: RecallLoansRequest):
 @app.delete("/api/editor/loans/{uid}")
 def untrack_editor_loan(uid: int):
     """Removes a tracked editor loan entry without modifying the save file."""
-    removed = save_mgr.remove_tracked_loan(uid)
-    return {"success": True, "removed": removed, "loans": save_mgr.get_enriched_loans()}
+    with save_mgr._lock:
+        removed = save_mgr.remove_tracked_loan(uid)
+        return {"success": True, "removed": removed, "loans": save_mgr.get_enriched_loans()}
 
 
 @app.post("/api/editor/squad-repair")

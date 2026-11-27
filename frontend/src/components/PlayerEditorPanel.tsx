@@ -701,7 +701,7 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
           modeToUse === 'editor_loan'
             ? `Resmi kiralık gönderildi & takibe alındı (${data.elapsed_seconds} sn)`
             : modeToUse === 'recall'
-            ? `Oyuncu ana kulübüne döndürüldü (${data.elapsed_seconds} sn)`
+            ? `Geri çağırma işlemi tamamlandı (${data.elapsed_seconds} sn)`
             : modeToUse === 'swap'
             ? `1’e 1 Takas tamamlandı (${data.elapsed_seconds} sn)`
             : `Transfer tamamlandı (${data.elapsed_seconds} sn)`,

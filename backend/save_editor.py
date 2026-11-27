@@ -603,6 +603,7 @@ def locate_team_squad_array(
     hi = min(len(game_db), search_end)
     min_overlap = 1 if len(sel_set) == 1 else max(2, int(len(sel_set) * 0.7))
     best: Optional[Tuple[int, int, int, List[int]]] = None
+    ambiguous = False
 
     for sample_sel in sample_sels:
         needle = struct.pack("<I", sample_sel)
@@ -613,7 +614,7 @@ def locate_team_squad_array(
                 if arr_start < 6:
                     break
                 cnt = struct.unpack_from("<H", game_db, arr_start - 2)[0]
-                if not (1 <= cnt <= 260):
+                if not (k < cnt <= 260):
                     continue
                 arr_end = arr_start + cnt * 4
                 if arr_end + 23 > hi:
@@ -625,12 +626,15 @@ def locate_team_squad_array(
                 vals = list(struct.unpack_from(f"<{cnt}I", game_db, arr_start))
                 ov = len(sel_set & set(vals))
                 if ov >= min_overlap:
-                    if ov == len(sel_set):
-                        return arr_start, cnt, vals
                     if best is None or ov > best[0]:
                         best = (ov, arr_start, cnt, vals)
+                        ambiguous = False
+                    elif ov == best[0] and arr_start != best[1]:
+                        ambiguous = True
             pos = game_db.find(needle, pos + 1, hi)
 
+    if ambiguous:
+        raise ValueError("Oyuncu seçicileri birden fazla kadro dizisiyle eşleşiyor.")
     if best is not None:
         return best[1], best[2], best[3]
 
@@ -745,7 +749,6 @@ def clean_departed_selectors_from_tactics(
 
 def _locate_active_loan_entry(
     orig_game_db: bytes,
-    c_dec,
     contract_layout: ContractLayout,
     c_offsets: List[int],
     c_records: List[Any],
@@ -755,23 +758,23 @@ def _locate_active_loan_entry(
     """Returns `(chain_tag_offset, loan_block_offset)` for a live non-terms loan record, else `(None, None)`."""
     if borrowing_club_uid is None:
         return None, None
-    best: Optional[Tuple[Tuple[date, int], int]] = None
-    for off, rec in zip(c_offsets, c_records):
-        if rec[0] != borrowing_club_uid or rec[6]:
+    best: Optional[Tuple[Tuple[date, int], bool]] = None
+    for off, rec in zip(c_offsets, c_records, strict=True):
+        if rec[0] != borrowing_club_uid:
             continue
         start = rec[4]
         if start is not None and start > clock:
             continue
         key = (clock if start is None else start, off)
         if best is None or key > best[0]:
-            best = (key, off)
-    if best is None:
+            best = (key, rec[6])
+    if best is None or best[1]:
         return None, None
 
-    loan_tag_off = best[1]
+    loan_tag_off = best[0][1]
     first_cand = loan_tag_off - contract_layout.tail_base_offset
     if first_cand < 0:
-        return loan_tag_off, None
+        return None, None
 
     for b_cnt in range(contract_layout.loan_block_max_event_count + 1):
         b_off = first_cand - contract_layout.tail_step_bytes * b_cnt
@@ -782,9 +785,12 @@ def _locate_active_loan_entry(
         e24 = struct.unpack_from("<I", orig_game_db, b_off + contract_layout.tail_e24_offset)[0]
         raw_end = struct.unpack_from("<I", orig_game_db, b_off + contract_layout.tail_end_offset)[0]
         end_d = decode_date(orig_game_db, b_off + contract_layout.tail_end_offset)
-        if e24 == 0xFFFFFFFF and (end_d is not None or raw_end == 0xFFFFFFFF):
+        if end_d is None and raw_end != 0xFFFFFFFF:
+            continue
+        if e24 == 0xFFFFFFFF and end_d is not None and end_d >= clock:
             return loan_tag_off, b_off
-    return loan_tag_off, None
+        break
+    return None, None
 
 
 def _build_native_loan_splice(
@@ -1286,7 +1292,7 @@ def apply_save_edits(
                     or player_edits.get("loan_wage") is not None
                 ):
                     loan_tag_off, loan_block_off = _locate_active_loan_entry(
-                        orig_game_db, c_dec, contract_layout, c_offsets, c_records, player_club_uid, clock
+                        orig_game_db, contract_layout, c_offsets, c_records, player_club_uid, clock
                     )
                     if loan_tag_off is not None and "loan_wage" in player_edits and player_edits["loan_wage"] is not None:
                         new_lw = _clamp(player_edits["loan_wage"], 0, 10_000_000)
@@ -1383,7 +1389,7 @@ def apply_save_edits(
                 continue
             c_offs, c_recs = ch_found
             _, l_blk_off = _locate_active_loan_entry(
-                orig_game_db, c_dec, contract_layout, c_offs, c_recs, tf[0], clock
+                orig_game_db, contract_layout, c_offs, c_recs, tf[0], clock
             )
             if l_blk_off is not None:
                 lend_pos = l_blk_off + contract_layout.tail_end_offset
@@ -1518,7 +1524,7 @@ def apply_save_edits(
             ct_idx, ct_rec = chosen
             ct_tag_off = c_offs[ct_idx]
             loan_tag_off, loan_blk_off = _locate_active_loan_entry(
-                orig_game_db, c_dec, contract_layout, c_offs, c_recs, cur_cuid, clock
+                orig_game_db, contract_layout, c_offs, c_recs, cur_cuid, clock
             )
             rem_span = _find_removable_loan_span(orig_game_db, c_offs, c_recs, ct_idx) if loan_blk_off is not None else None
             return (
@@ -1854,7 +1860,7 @@ def apply_save_edits(
                 if ch_found is not None:
                     c_offs, c_recs = ch_found
                     _, l_blk = _locate_active_loan_entry(
-                        orig_game_db, c_dec, contract_layout, c_offs, c_recs, cur_cuid, clock
+                        orig_game_db, contract_layout, c_offs, c_recs, cur_cuid, clock
                     )
                     if l_blk is not None:
                         in_eff = c_dec._in_effect_record(c_recs, cur_cuid)
