@@ -3,6 +3,10 @@ import {
   PlayerDetail,
   PlayerEditPayload,
   SaveEditMode,
+  ManagedClubInfo,
+  ContractClauseItem,
+  TransferableClub,
+  SquadSwapCandidate,
 } from '../types/scout';
 import {
   Save,
@@ -19,12 +23,64 @@ import {
   RefreshCw,
   Landmark,
   FileCheck2,
+  ArrowLeftRight,
+  FileText,
+  Target,
+  Users,
+  Search,
+  Wrench,
 } from 'lucide-react';
 
 interface PlayerEditorPanelProps {
+  defaultLoanEnd: string;
   player: PlayerDetail;
+  managedClub?: ManagedClubInfo | null;
   onPlayerUpdated: (updatedPlayer: PlayerDetail) => void;
 }
+
+const SQUAD_STATUS_OPTIONS: { value: number; label: string }[] = [
+  { value: 1, label: 'Yıldız Oyuncu (Star Player)' },
+  { value: 2, label: 'Önemli Oyuncu (Important Player)' },
+  { value: 3, label: 'İlk 11 Oyuncusu (Regular Starter)' },
+  { value: 4, label: 'Rotasyon Oyuncusu (Squad Player)' },
+  { value: 5, label: 'Hamle Oyuncusu (Impact Sub)' },
+  { value: 7, label: 'Yedek Oyuncu (Fringe Player)' },
+  { value: 9, label: 'Acil Durum Yedeği' },
+  { value: 10, label: 'A Takım Adayı (Breakthrough)' },
+  { value: 11, label: 'Gelecek Vaat Eden (Future Prospect)' },
+  { value: 13, label: 'Genç Oyuncu' },
+  { value: 14, label: 'B Takım Oyuncusu' },
+  { value: 15, label: 'Birinci Kaleci' },
+  { value: 16, label: 'Kupa Kalecisi' },
+  { value: 17, label: 'Yerli Kupa Kalecisi' },
+  { value: 18, label: 'Kıta Kupası Kalecisi' },
+  { value: 20, label: 'Yedek Kaleci' },
+  { value: 21, label: 'Acil Durum Kalecisi' },
+  { value: 22, label: 'İhtiyaç Fazlası (Surplus)' },
+];
+
+const CONTRACT_TYPE_OPTIONS: { value: number; label: string }[] = [
+  { value: 1, label: 'Tam Zamanlı Profesyonel' },
+  { value: 3, label: 'Gençlik Sözleşmesi' },
+];
+
+const CLAUSE_KIND_OPTIONS: { value: number; label: string }[] = [
+  { value: 0x00, label: 'Serbest Kalma Bedeli (Genel)' },
+  { value: 0x01, label: 'Küme Düşme Serbest Kalma Bedeli' },
+  { value: 0x02, label: 'Üst Lige Çıkamama Serbest Kalma' },
+  { value: 0x0f, label: 'Küme Düşme Maaş İndirimi (%)' },
+  { value: 0x10, label: 'Serbest Kalma Bedeli (Yabancı Kulüpler)' },
+  { value: 0x11, label: 'Serbest Kalma Bedeli (Üst Lig Yerli)' },
+  { value: 0x12, label: 'Serbest Kalma Bedeli (Yerli Kulüpler)' },
+  { value: 0x16, label: 'Kulüp Uzatma Opsiyonu (Yıl)' },
+  { value: 0x20, label: 'Maç Başı Ücret' },
+  { value: 0x22, label: 'Gol Yememe Primi' },
+  { value: 0x25, label: 'Milli Maç Primi' },
+  { value: 0x26, label: 'Yedek Kulübesi Ücreti' },
+  { value: 0x29, label: 'Sezonluk Gol+Asist Hedef Primi' },
+];
+
+const PARAM_ONLY_KINDS = new Set<number>([0x0f, 0x16]);
 
 const TECHNICAL_ATTRS = [
   { key: 'corners', label: 'Korner' },
@@ -127,11 +183,15 @@ const clamp = (val: number, lo: number, hi: number) =>
 
 export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
   player,
+  defaultLoanEnd,
+  managedClub,
   onPlayerUpdated,
 }) => {
   const isGoalkeeper = (player.positions?.gk || 0) >= 15;
 
-  const [subTab, setSubTab] = useState<'general' | 'attributes' | 'hidden_pers' | 'positions'>('general');
+  const [subTab, setSubTab] = useState<
+    'general' | 'transfer' | 'contract' | 'attributes' | 'hidden_pers' | 'positions'
+  >('general');
   const [saveMode, setSaveMode] = useState<SaveEditMode>('edited_copy');
 
   const [ca, setCa] = useState<number>(player.ca);
@@ -142,9 +202,20 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
   const [rightFoot, setRightFoot] = useState<number>(player.right_foot);
   const [healInjury, setHealInjury] = useState<boolean>(false);
   const [wage, setWage] = useState<number>(player.wage || 0);
+  const [contractStart, setContractStart] = useState<string>(
+    player.contract_start && player.contract_start !== 'Bilinmiyor' ? player.contract_start : ''
+  );
   const [contractEnd, setContractEnd] = useState<string>(
     player.contract_end && player.contract_end !== 'Bilinmiyor' ? player.contract_end : ''
   );
+  const [squadStatus, setSquadStatus] = useState<number | null>(player.squad_status ?? null);
+  const [contractType, setContractType] = useState<number | null>(player.contract_type ?? null);
+  const [clauses, setClauses] = useState<ContractClauseItem[]>(() =>
+    (player.clauses || []).map((c) => ({ ...c }))
+  );
+  const [loanEnd, setLoanEnd] = useState<string>(player.loan_info?.loan_end || '');
+  const [loanWage, setLoanWage] = useState<number>(player.loan_info?.loan_wage ?? 0);
+  const [recallLoan, setRecallLoan] = useState<boolean>(false);
   const [clubBalance, setClubBalance] = useState<number | null>(
     player.club_balance !== undefined ? player.club_balance : null
   );
@@ -154,6 +225,25 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
     ...(player.personality as unknown as Record<string, number>),
   });
   const [positions, setPositions] = useState<Record<string, number>>({ ...player.positions });
+
+  // Transfer & Editor-Loan Tab State
+  const [transferMode, setTransferMode] = useState<'editor_loan' | 'permanent' | 'swap'>('editor_loan');
+  const [transferableClubs, setTransferableClubs] = useState<TransferableClub[]>([]);
+  const [apiManagedClub, setApiManagedClub] = useState<ManagedClubInfo | null>(managedClub || null);
+  const [loadingClubs, setLoadingClubs] = useState<boolean>(false);
+  const [clubQuery, setClubQuery] = useState<string>('');
+  const [targetClubUid, setTargetClubUid] = useState<number | null>(null);
+  const [swapCandidates, setSwapCandidates] = useState<SquadSwapCandidate[]>([]);
+  const [loadingSquad, setLoadingSquad] = useState<boolean>(false);
+  const [swapPlayerUid, setSwapPlayerUid] = useState<number | null>(null);
+  const [transferFee, setTransferFee] = useState<number>(0);
+  const [transferWage, setTransferWage] = useState<number>(player.wage || 1000);
+  const [transferContractEnd, setTransferContractEnd] = useState<string>(
+    player.contract_end && player.contract_end !== 'Bilinmiyor' ? player.contract_end : '2029-06-30'
+  );
+  const [transferSquadStatus, setTransferSquadStatus] = useState<number>(1);
+  const [loanReturnDate, setLoanReturnDate] = useState<string>('');
+  const [isTransferring, setIsTransferring] = useState<boolean>(false);
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
@@ -173,17 +263,72 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
     setRightFoot(p.right_foot);
     setHealInjury(false);
     setWage(p.wage || 0);
+    setContractStart(p.contract_start && p.contract_start !== 'Bilinmiyor' ? p.contract_start : '');
     setContractEnd(p.contract_end && p.contract_end !== 'Bilinmiyor' ? p.contract_end : '');
+    setSquadStatus(p.squad_status ?? null);
+    setContractType(p.contract_type ?? null);
+    setClauses((p.clauses || []).map((c) => ({ ...c })));
+    setLoanEnd(p.loan_info?.loan_end || '');
+    setLoanWage(p.loan_info?.loan_wage ?? 0);
+    setRecallLoan(false);
     setClubBalance(p.club_balance !== undefined ? p.club_balance : null);
     setAttributes({ ...p.attributes });
     setHidden({ ...p.hidden });
     setPersonality({ ...(p.personality as unknown as Record<string, number>) });
     setPositions({ ...p.positions });
+    setTransferWage(p.wage || 1000);
+    setTransferContractEnd(p.contract_end && p.contract_end !== 'Bilinmiyor' ? p.contract_end : '2029-06-30');
+    setTransferFee(0);
+    setSwapPlayerUid(null);
   };
 
   useEffect(() => {
     resetToPlayer(player);
   }, [player]);
+
+  useEffect(() => {
+    if (managedClub) {
+      setApiManagedClub(managedClub);
+    }
+  }, [managedClub]);
+
+  // Fetch transferable clubs when Transfer tab is opened
+  useEffect(() => {
+    if (subTab !== 'transfer' || transferableClubs.length > 0) return;
+    setLoadingClubs(true);
+    fetch('/api/clubs/transferable')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) return;
+        const clubs: TransferableClub[] = data.clubs || [];
+        setTransferableClubs(clubs);
+        if (data.managed_club) {
+          setApiManagedClub(data.managed_club);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoadingClubs(false));
+  }, [subTab, transferableClubs.length, player.club_uid]);
+
+  // Fetch target club squad when swap mode is selected
+  useEffect(() => {
+    if (subTab !== 'transfer' || transferMode !== 'swap' || targetClubUid === null) {
+      return;
+    }
+    setLoadingSquad(true);
+    setSwapPlayerUid(null);
+    fetch(`/api/clubs/${targetClubUid}/squad`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const list: SquadSwapCandidate[] = data?.players || [];
+        setSwapCandidates(list);
+        if (list.length > 0) {
+          setSwapPlayerUid(list[0].uid);
+        }
+      })
+      .catch(() => setSwapCandidates([]))
+      .finally(() => setLoadingSquad(false));
+  }, [subTab, transferMode, targetClubUid]);
 
   // Compute exact diff against base `player`
   const diffPayload = useMemo(() => {
@@ -222,11 +367,65 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
       payload.wage = clamp(wage, 0, 10_000_000);
       count++;
     }
+    const origStart = player.contract_start && player.contract_start !== 'Bilinmiyor' ? player.contract_start : '';
+    if (contractStart && contractStart !== origStart) {
+      payload.contract_start = contractStart;
+      count++;
+    }
     const origEnd = player.contract_end && player.contract_end !== 'Bilinmiyor' ? player.contract_end : '';
     if (contractEnd && contractEnd !== origEnd) {
       payload.contract_end = contractEnd;
       count++;
     }
+    if (squadStatus !== null && squadStatus !== (player.squad_status ?? null)) {
+      payload.squad_status = squadStatus;
+      count++;
+    }
+    if (contractType !== null && contractType !== (player.contract_type ?? null)) {
+      payload.contract_type = contractType;
+      count++;
+    }
+
+    const origClauses = player.clauses || [];
+    const changedClauses: { index: number; kind: number; value: number | null; parameter: number | null }[] = [];
+    clauses.forEach((c) => {
+      const orig = origClauses.find((o) => o.index === c.index);
+      if (
+        !orig ||
+        c.kind !== orig.kind ||
+        (c.value ?? null) !== (orig.value ?? null) ||
+        (c.parameter ?? null) !== (orig.parameter ?? null)
+      ) {
+        changedClauses.push({
+          index: c.index,
+          kind: c.kind,
+          value: c.value ?? null,
+          parameter: c.parameter ?? null,
+        });
+      }
+    });
+    if (changedClauses.length > 0) {
+      payload.clauses = changedClauses;
+      count += changedClauses.length;
+    }
+
+    if (player.on_loan) {
+      if (recallLoan) {
+        payload.recall_loan = true;
+        count++;
+      } else {
+        const origLoanEnd = player.loan_info?.loan_end || '';
+        if (loanEnd && loanEnd !== origLoanEnd) {
+          payload.loan_end = loanEnd;
+          count++;
+        }
+      }
+      if (loanWage !== (player.loan_info?.loan_wage ?? 0)) {
+        payload.loan_wage = clamp(loanWage, 0, 10_000_000);
+        count++;
+      }
+    }
+
     if (
       clubBalance !== null &&
       player.club_balance !== null &&
@@ -296,7 +495,14 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
     rightFoot,
     healInjury,
     wage,
+    contractStart,
     contractEnd,
+    squadStatus,
+    contractType,
+    clauses,
+    loanEnd,
+    loanWage,
+    recallLoan,
     clubBalance,
     attributes,
     hidden,
@@ -437,6 +643,239 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
     }
   };
 
+  const handleTransferSubmit = async (
+    overrideClubUid?: number,
+    overrideMode?: 'editor_loan' | 'permanent' | 'swap' | 'recall'
+  ) => {
+    const destUid = overrideClubUid ?? selectedTargetClub?.club_uid;
+    const modeToUse = overrideMode ?? transferMode;
+    if (destUid === undefined) return;
+    if (modeToUse === 'swap' && !swapPlayerUid) {
+      setFeedback({
+        ok: false,
+        title: '1’e 1 takas için hedef kulüpten bir oyuncu seçmelisiniz.',
+        changes: [],
+      });
+      return;
+    }
+
+    setIsTransferring(true);
+    setFeedback(null);
+    try {
+      const isLoan = modeToUse === 'editor_loan';
+      const bodyPayload: Record<string, any> = {
+        mode: modeToUse,
+        target_club_uid: destUid,
+        squad_status: modeToUse === 'recall' ? undefined : transferSquadStatus,
+        save_mode: saveMode,
+      };
+      if (modeToUse === 'swap' && swapPlayerUid) {
+        bodyPayload.swap_player_uid = swapPlayerUid;
+      }
+      if (!isLoan && modeToUse !== 'recall' && transferFee > 0) {
+        bodyPayload.transfer_fee = Math.round(transferFee);
+      }
+      if (modeToUse !== 'recall' && transferWage >= 0) {
+        bodyPayload.wage = Math.round(transferWage);
+      }
+      if (!isLoan && modeToUse !== 'recall' && transferContractEnd) {
+        bodyPayload.contract_end = transferContractEnd;
+      }
+      if (isLoan && loanReturnDate) {
+        bodyPayload.loan_return_date = loanReturnDate;
+      }
+
+      const res = await fetch(`/api/editor/transfer/${player.uid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Transfer / kiralama işlemi gerçekleştirilemedi.');
+      }
+
+      setFeedback({
+        ok: true,
+        title:
+          modeToUse === 'editor_loan'
+            ? `Resmi kiralık gönderildi & takibe alındı (${data.elapsed_seconds} sn)`
+            : modeToUse === 'recall'
+            ? `Oyuncu ana kulübüne döndürüldü (${data.elapsed_seconds} sn)`
+            : modeToUse === 'swap'
+            ? `1’e 1 Takas tamamlandı (${data.elapsed_seconds} sn)`
+            : `Transfer tamamlandı (${data.elapsed_seconds} sn)`,
+        changes: data.applied_changes || [],
+        fileName: data.output_file_name,
+        backupPath: data.backup_path,
+      });
+
+      if (data.player) {
+        onPlayerUpdated(data.player);
+      }
+    } catch (err: any) {
+      setFeedback({
+        ok: false,
+        title: err?.message || 'Transfer işlemi sırasında hata oluştu.',
+        changes: [],
+      });
+    } finally {
+      setIsTransferring(false);
+    }
+  };
+
+  const handleLoanMagnet = async () => {
+    setIsTransferring(true);
+    setFeedback(null);
+    try {
+      const magnetPayload: PlayerEditPayload = {
+        wage: 250,
+        condition: 100,
+        match_sharpness: 100,
+        squad_status: 22,
+        save_mode: saveMode,
+      };
+      const res = await fetch(`/api/editor/player/${player.uid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(magnetPayload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Kiralık teklifi mıknatısı uygulanamadı.');
+      }
+      setFeedback({
+        ok: true,
+        title: `Resmi Kiralık Teklifi Mıknatısı uygulandı (${data.elapsed_seconds} sn)`,
+        changes: data.applied_changes || [],
+        fileName: data.output_file_name,
+        backupPath: data.backup_path,
+      });
+      if (data.player) {
+        onPlayerUpdated(data.player);
+      }
+    } catch (err: any) {
+      setFeedback({
+        ok: false,
+        title: err?.message || 'İşlem sırasında hata oluştu.',
+        changes: [],
+      });
+    } finally {
+      setIsTransferring(false);
+    }
+  };
+
+  const handleDirectNativeLoanPatch = async (patch: Partial<PlayerEditPayload>, titleMsg: string) => {
+    setIsSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/editor/player/${player.uid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...patch, save_mode: saveMode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Kiralık sözleşmesi güncellenemedi.');
+      }
+      setFeedback({
+        ok: true,
+        title: `${titleMsg} (${data.elapsed_seconds} sn)`,
+        changes: data.applied_changes || [],
+        fileName: data.output_file_name,
+        backupPath: data.backup_path,
+      });
+      if (data.player) {
+        onPlayerUpdated(data.player);
+      }
+    } catch (err: any) {
+      setFeedback({
+        ok: false,
+        title: err?.message || 'Kiralık düzenlemesi sırasında hata oluştu.',
+        changes: [],
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSquadRepair = async () => {
+    setIsSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/editor/squad-repair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          player_uids: [player.uid],
+          save_mode: saveMode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Kadro dizisi onarılamadı.');
+      }
+      setFeedback({
+        ok: true,
+        title: `Kadro dizisi onarıldı (${data.elapsed_seconds} sn)`,
+        changes: data.applied_changes || [],
+        fileName: data.output_file_name,
+        backupPath: data.backup_path,
+      });
+      if (data.player) {
+        onPlayerUpdated(data.player);
+      }
+    } catch (err: any) {
+      setFeedback({
+        ok: false,
+        title: err?.message || 'Kadro onarımı sırasında hata oluştu.',
+        changes: [],
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const applyQuickReleaseClause = (amount: number) => {
+    setFeedback(null);
+    if (clauses.length === 0) return;
+    setClauses((prev) => {
+      const next = prev.map((c) => ({ ...c }));
+      const releaseKinds = new Set([0x00, 0x01, 0x02, 0x10, 0x11, 0x12]);
+      let idx = next.findIndex((c) => releaseKinds.has(c.kind));
+      if (idx === -1) idx = 0;
+      next[idx] = {
+        ...next[idx],
+        kind: releaseKinds.has(next[idx].kind) ? next[idx].kind : 0x00,
+        kind_label: CLAUSE_KIND_OPTIONS.find((k) => k.value === (releaseKinds.has(next[idx].kind) ? next[idx].kind : 0x00))?.label || 'Serbest Kalma Bedeli (Genel)',
+        value: amount,
+      };
+      return next;
+    });
+  };
+
+  const effectiveManagedClub = apiManagedClub || managedClub || null;
+  const filteredClubs = useMemo(() => {
+    const q = clubQuery.trim().toLowerCase();
+    const others = transferableClubs.filter((c) => c.club_uid !== player.club_uid);
+    if (!q) return others;
+    return others.filter(
+      (c) =>
+        c.club_name.toLowerCase().includes(q) ||
+        c.short_name.toLowerCase().includes(q)
+    );
+  }, [transferableClubs, clubQuery, player.club_uid]);
+
+  const selectedTargetClub = useMemo(
+    () => filteredClubs.find((c) => c.club_uid === targetClubUid) || null,
+    [filteredClubs, targetClubUid]
+  );
+
+  const selectedSwapCandidate = useMemo(
+    () => swapCandidates.find((p) => p.uid === swapPlayerUid) || null,
+    [swapCandidates, swapPlayerUid]
+  );
+
   const renderNumberStepper = (
     val: number,
     baseVal: number,
@@ -534,6 +973,34 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
         </div>
       )}
 
+      {/* Orphaned Squad Array Repair Banner */}
+      {player.needs_squad_repair && (
+        <div className="p-4 rounded-xl bg-amber-950/45 border border-amber-600/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 font-bold text-amber-200 text-xs">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Kadro Dizisinde Eksik Kayıt Algılandı</span>
+            </div>
+            <p className="text-[11px] text-amber-100/85 leading-relaxed">
+              Bu oyuncu veritabanında <strong>{player.club_name}</strong> oyuncusu olarak kayıtlı ancak kulübün kadro dizisinde (`squad_array`) eksik olduğu için oyun içi Kadro ekranında görünmez. Tek tıkla kadro dizisine geri ekleyebilirsiniz.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isSaving || isTransferring}
+            onClick={handleSquadRepair}
+            className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shrink-0 shadow-md transition"
+          >
+            {isSaving ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Wrench className="w-3.5 h-3.5" />
+            )}
+            <span>Kadro Dizisine Ekle (Onar)</span>
+          </button>
+        </div>
+      )}
+
       {/* One-Click Presets */}
       <div className="bg-slate-850 border border-slate-800 rounded-xl p-4 space-y-2.5">
         <div className="flex items-center justify-between">
@@ -615,7 +1082,9 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
       <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
         <div className="flex items-center gap-1.5 flex-wrap">
           {[
-            { id: 'general', label: 'Genel, Sakatlık & Sözleşme' },
+            { id: 'general', label: 'Genel & Sağlık' },
+            { id: 'transfer', label: 'Transfer & Kiralık' },
+            { id: 'contract', label: 'Kontrat & Maddeler' },
             { id: 'attributes', label: 'Teknik, Zihinsel & Fiziksel (1-20)' },
             { id: 'hidden_pers', label: 'Gizli Özellikler & Kişilik' },
             { id: 'positions', label: 'Mevki Puanları (15 Mevki)' },
@@ -624,13 +1093,29 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id as any)}
-              className={`px-3 py-1.5 rounded-lg font-bold text-xs transition ${
+              className={`px-3 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1.5 ${
                 subTab === t.id
                   ? 'bg-cyan-400 text-slate-950 shadow-sm'
                   : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
               }`}
             >
-              {t.label}
+              {t.id === 'transfer' && <ArrowLeftRight className="w-3.5 h-3.5" />}
+              {t.id === 'contract' && <FileText className="w-3.5 h-3.5" />}
+              <span>{t.label}</span>
+              {t.id === 'transfer' && player.on_loan && (
+                <span className="px-1.5 py-0.2 rounded bg-sky-500/25 text-sky-300 text-[9px] font-bold">
+                  Kiralık
+                </span>
+              )}
+              {t.id === 'contract' && clauses.length > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                    subTab === 'contract' ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {clauses.length}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -649,6 +1134,767 @@ export const PlayerEditorPanel: React.FC<PlayerEditorPanelProps> = ({
           </button>
         )}
       </div>
+
+      {/* SUBTAB TRANSFER & KİRALIK */}
+      {subTab === 'transfer' && (
+        <div className="space-y-4">
+          {/* Active Native FM Loan Card (if player.on_loan) */}
+          {player.on_loan && player.loan_info && (
+            <div className="bg-sky-950/35 border border-sky-700/60 rounded-xl p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-sky-800/60 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div>
+                    <h4 className="text-xs font-bold text-sky-200">
+                      Aktif Resmi Kiralık Sözleşmesi
+                    </h4>
+                    <p className="text-[11px] text-sky-300/80">
+                      Ana Kulüp: <strong>{player.loan_info.parent_club_name || 'Bilinmiyor'}</strong>
+                      {player.loan_info.loan_end ? ` • Bitiş: ${player.loan_info.loan_end}` : ''}
+                      {` • Kiralık Maaşı: €${(player.loan_info.loan_wage || 0).toLocaleString()}/hf`}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isSaving || isTransferring}
+                    onClick={() => {
+                      setRecallLoan(true);
+                      handleDirectNativeLoanPatch(
+                        { recall_loan: true },
+                        'Resmi kiralık yarın bitecek şekilde ayarlandı'
+                      );
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] transition"
+                  >
+                    ↩️ Kiralamayı Yarın Bitir (1 Gün)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecallLoan(false);
+                      const base = loanEnd || '2035-06-30';
+                      const d = new Date(base);
+                      if (!isNaN(d.getTime())) {
+                        d.setFullYear(d.getFullYear() + 1);
+                        setLoanEnd(d.toISOString().slice(0, 10));
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-sky-900/70 hover:bg-sky-800 text-sky-200 border border-sky-700 font-semibold text-[11px] transition"
+                  >
+                    +1 Yıl Uzat
+                  </button>
+                  {player.loan_info.parent_club_uid &&
+                    transferableClubs.some((c) => c.club_uid === player.loan_info?.parent_club_uid) && (
+                      <button
+                        type="button"
+                        disabled={isSaving || isTransferring}
+                        onClick={() =>
+                          handleTransferSubmit(player.loan_info!.parent_club_uid!, 'recall')
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] transition"
+                      >
+                        Ana Kulübüne Anında Döndür
+                      </button>
+                    )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] text-sky-200/80 mb-1">Kiralık Bitiş Tarihi</label>
+                  <input
+                    type="date"
+                    value={loanEnd}
+                    onChange={(e) => {
+                      setRecallLoan(false);
+                      setLoanEnd(e.target.value);
+                    }}
+                    className="w-full h-9 bg-slate-950 border border-sky-700/60 rounded-lg px-3 font-mono text-slate-100 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-sky-200/80 mb-1">Kiralık Maaş Katkısı (€/hf)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000000}
+                    step={500}
+                    value={loanWage}
+                    onChange={(e) => setLoanWage(Math.max(0, Number(e.target.value)))}
+                    className="w-full h-9 bg-slate-950 border border-sky-700/60 rounded-lg px-3 font-mono font-bold text-slate-100 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+                <label className="h-9 px-3 rounded-lg bg-slate-950/70 border border-sky-800/70 flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={recallLoan}
+                    onChange={(e) => setRecallLoan(e.target.checked)}
+                    className="rounded accent-amber-400"
+                  />
+                  <span className="text-[11px] font-semibold text-amber-200">
+                    Değişiklikle Geri Çağır (Oyun +1 Gün)
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* Main Transfer & Editor-Loan Card */}
+          <div className="bg-slate-850 border border-slate-800 rounded-xl p-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <h4 className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <ArrowLeftRight className="w-4 h-4 text-cyan-400" />
+                  <span>Kulüp Transferi, 1’e 1 Takas & Editör Kiralaması</span>
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Mevcut kulüp: <strong className="text-slate-200">{player.club_name}</strong>
+                  {effectiveManagedClub
+                    ? ` • Yönettiğiniz kulüp: ${effectiveManagedClub.club_name}`
+                    : ''}
+                </p>
+              </div>
+
+              {effectiveManagedClub && player.club_uid !== effectiveManagedClub.club_uid && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClubQuery('');
+                    setTargetClubUid(effectiveManagedClub.club_uid);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] flex items-center gap-1.5 shadow transition shrink-0"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>Hedef olarak seç ({effectiveManagedClub.club_name})</span>
+                </button>
+              )}
+            </div>
+
+            {/* Mode Selector */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              {[
+                {
+                  id: 'editor_loan' as const,
+                  title: 'Kiralık Gönder (Resmi Kiralık)',
+                  desc: 'Ana kulüp sözleşmesi korunur, oyunda Kiralık (on_loan) görünür ve otomatik geri döner.',
+                  activeCls: 'bg-sky-950/70 border-sky-500 text-sky-100',
+                  onPick: () => {
+                    setTransferMode('editor_loan');
+                    setTransferSquadStatus(1);
+                    setTransferFee(0);
+                  },
+                },
+                {
+                  id: 'permanent' as const,
+                  title: 'Temelli (Kalıcı) Transfer',
+                  desc: 'Oyuncuyu bonservisle/bedelsiz seçilen kulübün kadrosuna kalıcı olarak taşır.',
+                  activeCls: 'bg-cyan-950/70 border-cyan-500 text-cyan-100',
+                  onPick: () => {
+                    setTransferMode('permanent');
+                    setTransferSquadStatus(3);
+                  },
+                },
+                {
+                  id: 'swap' as const,
+                  title: '1’e 1 Oyuncu Takası',
+                  desc: 'Bu oyuncuyu hedef kulübe verirken karşı kulüpten bir oyuncuyu eski kulübüne alır.',
+                  activeCls: 'bg-purple-950/70 border-purple-500 text-purple-100',
+                  onPick: () => {
+                    setTransferMode('swap');
+                    setTransferSquadStatus(3);
+                  },
+                },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={m.onPick}
+                  className={`p-3 rounded-xl border text-left transition ${
+                    transferMode === m.id
+                      ? m.activeCls
+                      : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="font-bold text-xs">{m.title}</div>
+                  <div className="text-[10px] opacity-85 mt-1 leading-relaxed">{m.desc}</div>
+                </button>
+              ))}
+            </div>
+
+            {/* Destination Club Selector */}
+            {loadingClubs ? (
+              <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-slate-400 flex items-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+                <span>Transfer edilebilir kulüpler yükleniyor...</span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Hedef Kulüp Ara ({filteredClubs.length} kulüp)
+                  </label>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={clubQuery}
+                      onChange={(e) => {
+                        setClubQuery(e.target.value);
+                        setTargetClubUid(null);
+                      }}
+                      placeholder="Kulüp adı yazın (örn: Göztepe, Ajax, Porto)..."
+                      className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Hedef Kulüp Seçimi
+                    {selectedTargetClub
+                      ? ` (${selectedTargetClub.player_count} oyuncu${
+                          selectedTargetClub.balance !== null
+                            ? ` • €${selectedTargetClub.balance.toLocaleString()}`
+                            : ''
+                        })`
+                      : ''}
+                  </label>
+                  <select
+                    aria-label="Hedef kulüp"
+                    value={selectedTargetClub?.club_uid ?? ''}
+                    onChange={(e) =>
+                      setTargetClubUid(e.target.value ? Number(e.target.value) : null)
+                    }
+                    className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 text-slate-100 focus:outline-none focus:border-cyan-500"
+                  >
+                    <option value="" disabled>Hedef kulübü seçin</option>
+                    {filteredClubs.map((c) => (
+                      <option key={c.club_uid} value={c.club_uid} className="bg-slate-900">
+                        {c.club_name} ({c.player_count} oyuncu)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {/* Swap Candidate Picker */}
+            {transferMode === 'swap' && (
+              <div className="p-3 rounded-xl bg-purple-950/30 border border-purple-800/50 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-purple-200 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-purple-400" />
+                    <span>
+                      Takasta {player.club_name} Kulübüne Gelecek Oyuncu ({selectedTargetClub?.club_name || 'Hedef Kulüp'})
+                    </span>
+                  </span>
+                  {selectedSwapCandidate && (
+                    <span className="text-[11px] font-mono text-purple-300">
+                      CA {selectedSwapCandidate.ca} • PA {selectedSwapCandidate.pa} •{' '}
+                      {selectedSwapCandidate.natural_positions.join('/') || '—'}
+                    </span>
+                  )}
+                </div>
+
+                {loadingSquad ? (
+                  <div className="text-[11px] text-purple-300 flex items-center gap-1.5">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Hedef kulüp kadrosu yükleniyor...</span>
+                  </div>
+                ) : swapCandidates.length === 0 ? (
+                  <div className="text-[11px] text-rose-300">
+                    Bu kulüpte takas edilebilecek sözleşmeli oyuncu bulunamadı.
+                  </div>
+                ) : (
+                  <select
+                    value={swapPlayerUid ?? ''}
+                    onChange={(e) =>
+                      setSwapPlayerUid(e.target.value ? Number(e.target.value) : null)
+                    }
+                    className="w-full h-9 bg-slate-950 border border-purple-700/60 rounded-lg px-3 text-slate-100 focus:outline-none focus:border-purple-400"
+                  >
+                    {swapCandidates.map((cand) => (
+                      <option key={cand.uid} value={cand.uid} className="bg-slate-900">
+                        {cand.name} ({cand.age} yaş • CA {cand.ca} / PA {cand.pa} •{' '}
+                        {cand.natural_positions.join(',') || '—'} • €{cand.wage.toLocaleString()}/hf)
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {/* Transfer Contract Terms & Fee */}
+            {transferMode === 'editor_loan' ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Kiralık Kadro Statüsü</label>
+                  <select
+                    value={transferSquadStatus}
+                    onChange={(e) => setTransferSquadStatus(Number(e.target.value))}
+                    className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+                  >
+                    {SQUAD_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-slate-900">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-slate-400">Kiralık Maaş Katkısı (€/hf)</label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setTransferWage(0)}
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
+                      >
+                        %0
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTransferWage(player.wage || 0)}
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
+                      >
+                        %100
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000000}
+                    step={500}
+                    value={transferWage}
+                    onChange={(e) => setTransferWage(Math.max(0, Number(e.target.value)))}
+                    className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 font-mono font-bold text-slate-100 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-sky-300">Kiralık bitişi</label>
+                    {loanReturnDate && (
+                      <button
+                        type="button"
+                        onClick={() => setLoanReturnDate('')}
+                        className="text-[10px] text-sky-400 hover:underline"
+                      >
+                        Sezon Sonu
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    aria-label="Kiralık bitişi"
+                    value={loanReturnDate || defaultLoanEnd}
+                    onChange={(e) => setLoanReturnDate(e.target.value)}
+                    className="w-full h-9 bg-slate-950 border border-sky-700/60 rounded-lg px-3 font-mono text-slate-100 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Yeni Kadro Statüsü</label>
+                  <select
+                    value={transferSquadStatus}
+                    onChange={(e) => setTransferSquadStatus(Number(e.target.value))}
+                    className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+                  >
+                    {SQUAD_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-slate-900">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Yeni Haftalık Maaş (€)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000000}
+                    step={500}
+                    value={transferWage}
+                    onChange={(e) => setTransferWage(Math.max(0, Number(e.target.value)))}
+                    className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 font-mono font-bold text-slate-100 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Sözleşme Bitişi</label>
+                  <input
+                    type="date"
+                    value={transferContractEnd}
+                    onChange={(e) => setTransferContractEnd(e.target.value)}
+                    className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-emerald-300 mb-1">Bonservis Bedeli (€)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={500000000}
+                    step={500000}
+                    value={transferFee}
+                    onChange={(e) => setTransferFee(Math.max(0, Number(e.target.value)))}
+                    className="w-full h-9 bg-slate-950 border border-emerald-700/60 rounded-lg px-3 font-mono font-bold text-emerald-300 focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+            )}
+
+            {transferMode === 'editor_loan' && (
+              <div className="p-2.5 rounded-lg bg-sky-950/30 border border-sky-800/50 text-[11px] text-sky-200/90 leading-relaxed">
+                <strong>Resmi Kiralık Gönderme nasıl çalışır?</strong> Oyuncunun ana kulübündeki sözleşmesi ve maaşı korunur; hedef kulübe <strong>gerçek oyun içi kiralık (on_loan)</strong> olarak gönderilir. Football Manager içinde kiralık görünür, kira sonunda otomatik döner veya <strong>Kiralık Merkezi</strong>’nden tek tıkla anında geri çağrılabilir.
+              </div>
+            )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                disabled={isTransferring || isSaving || !selectedTargetClub || player.has_editable_contract === false}
+                onClick={() => handleTransferSubmit()}
+                className={`h-10 px-5 rounded-xl font-bold text-xs flex items-center gap-2 shadow-lg transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                  transferMode === 'editor_loan'
+                    ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                    : transferMode === 'swap'
+                    ? 'bg-purple-500 hover:bg-purple-400 text-white'
+                    : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
+                }`}
+              >
+                {isTransferring ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Transfer Paketleniyor...</span>
+                  </>
+                ) : (
+                  <>
+                    <ArrowLeftRight className="w-4 h-4" />
+                    <span>
+                      {transferMode === 'editor_loan'
+                        ? (selectedTargetClub ? `${selectedTargetClub.club_name} kulübüne kiralık gönder` : 'Kiralık Gönder & Takibe Al')
+                        : transferMode === 'swap'
+                        ? '1’e 1 Takası Uygula'
+                        : 'Kalıcı Transferi Uygula'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Official Loan Offer Magnet Card */}
+          <div className="bg-slate-850 border border-amber-800/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 font-bold text-amber-300 text-xs">
+                <Target className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Resmi Kiralık Teklifi Mıknatısı (Oyun İçi Kiralık İstiyorsanız)</span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Oyuncuyu oyun içi resmi kiralık sözleşmesiyle göndermek istiyorsanız tek tıkla maaşı <strong>€250</strong>, kondisyon ve maç keskinliğini <strong>%100</strong>, kadro statüsünü <strong>İhtiyaç Fazlası</strong> yapar. Oyunu açınca "Kulüplere Öner" dediğinizde AI kulüpler hemen kiralık teklifi gönderir.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isTransferring || isSaving || player.has_editable_contract === false}
+              onClick={handleLoanMagnet}
+              className="h-9 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 shrink-0 transition"
+            >
+              <Target className="w-3.5 h-3.5" />
+              <span>🎯 Resmi Kiralık Teklifi Mıknatısı Uygula</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SUBTAB CONTRAT & CLAUSES */}
+      {subTab === 'contract' && (
+        <div className="space-y-4">
+          {player.has_editable_contract === false ? (
+            <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-700/60 text-amber-200">
+              Bu oyuncunun kayıt dosyasında düzenlenebilir aktif bir kulüp sözleşmesi bulunamadı (serbest/emekli veya geçersiz kayıt).
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Contract Core Details */}
+              <div className="bg-slate-850 border border-slate-800 rounded-xl p-4 space-y-3">
+                <h4 className="text-xs font-bold text-cyan-300 border-b border-slate-800 pb-2 flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Sözleşme Detayları ({player.club_name})</span>
+                </h4>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Haftalık Maaş (€)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000000}
+                    step={500}
+                    value={wage}
+                    onChange={(e) => setWage(Math.max(0, Number(e.target.value)))}
+                    className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 font-mono font-bold text-slate-100 focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Başlangıç Tarihi</label>
+                    <input
+                      type="date"
+                      value={contractStart}
+                      onChange={(e) => setContractStart(e.target.value)}
+                      className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Bitiş Tarihi</label>
+                    <input
+                      type="date"
+                      value={contractEnd}
+                      onChange={(e) => setContractEnd(e.target.value)}
+                      className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-3 font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Maaş €1.000 Yap', fn: () => setWage(1000) },
+                    {
+                      label: '+1 Yıl',
+                      fn: () => {
+                        const d = new Date(contractEnd || '2035-06-30');
+                        if (!isNaN(d.getTime())) {
+                          d.setFullYear(d.getFullYear() + 1);
+                          setContractEnd(d.toISOString().slice(0, 10));
+                        }
+                      },
+                    },
+                    {
+                      label: '+3 Yıl',
+                      fn: () => {
+                        const d = new Date(contractEnd || '2035-06-30');
+                        if (!isNaN(d.getTime())) {
+                          d.setFullYear(d.getFullYear() + 3);
+                          setContractEnd(d.toISOString().slice(0, 10));
+                        }
+                      },
+                    },
+                    {
+                      label: '+5 Yıl',
+                      fn: () => {
+                        const d = new Date(contractEnd || '2035-06-30');
+                        if (!isNaN(d.getTime())) {
+                          d.setFullYear(d.getFullYear() + 5);
+                          setContractEnd(d.toISOString().slice(0, 10));
+                        }
+                      },
+                    },
+                  ].map((b) => (
+                    <button
+                      key={b.label}
+                      type="button"
+                      onClick={b.fn}
+                      className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-medium transition"
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Kadro Statüsü</label>
+                    <select
+                      value={squadStatus ?? ''}
+                      onChange={(e) =>
+                        setSquadStatus(e.target.value ? Number(e.target.value) : null)
+                      }
+                      className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+                    >
+                      {SQUAD_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value} className="bg-slate-900">
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Sözleşme Türü</label>
+                    <select
+                      value={contractType ?? ''}
+                      onChange={(e) =>
+                        setContractType(e.target.value ? Number(e.target.value) : null)
+                      }
+                      className="w-full h-9 bg-slate-950 border border-slate-700 rounded-lg px-2.5 text-slate-100 focus:outline-none focus:border-cyan-500"
+                    >
+                      {CONTRACT_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value} className="bg-slate-900">
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Clauses Editor */}
+              <div className="bg-slate-850 border border-slate-800 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2 gap-2">
+                  <h4 className="text-xs font-bold text-amber-300">
+                    Sözleşme Maddeleri ({clauses.length})
+                  </h4>
+                  {clauses.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyQuickReleaseClause(0)}
+                        className="px-2 py-1 rounded bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700/70 text-emerald-300 text-[10px] font-bold transition"
+                      >
+                        🔓 €0 Serbest Kalma
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyQuickReleaseClause(500_000_000)}
+                        className="px-2 py-1 rounded bg-amber-950/70 hover:bg-amber-900 border border-amber-700/70 text-amber-300 text-[10px] font-bold transition"
+                      >
+                        🛡️ €500M Serbest Kalma
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {clauses.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-slate-400 text-[11px] leading-relaxed">
+                    Bu sözleşmede tanımlı özel madde (serbest kalma bedeli, maç başı prim vb.) bulunmuyor. Sabit kayıt yapısı nedeniyle sadece mevcut maddeler güncellenebilir.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[290px] overflow-y-auto pr-1">
+                    {clauses.map((cl, idx) => {
+                      const isParamOnly = PARAM_ONLY_KINDS.has(cl.kind);
+                      const hasKindOption = CLAUSE_KIND_OPTIONS.some((o) => o.value === cl.kind);
+                      return (
+                        <div
+                          key={cl.index}
+                          className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                              #{cl.index + 1}
+                            </span>
+                            <select
+                              value={cl.kind}
+                              onChange={(e) => {
+                                const newKind = Number(e.target.value);
+                                setClauses((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, kind: newKind } : item
+                                  )
+                                );
+                              }}
+                              className="flex-1 h-8 bg-slate-950 border border-slate-700 rounded-lg px-2 text-slate-100 text-[11px] focus:outline-none focus:border-cyan-500"
+                            >
+                              {!hasKindOption && (
+                                <option value={cl.kind} className="bg-slate-900">
+                                  {cl.kind_label || `Madde #${cl.kind}`}
+                                </option>
+                              )}
+                              {CLAUSE_KIND_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value} className="bg-slate-900">
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            {isParamOnly ? (
+                              <div className="col-span-2">
+                                <label className="block text-[10px] text-slate-400 mb-0.5">
+                                  Parametre ({cl.kind === 0x0f ? '%' : 'Yıl / Değer'})
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100000}
+                                  value={cl.parameter ?? 0}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, Number(e.target.value));
+                                    setClauses((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, parameter: val } : item
+                                      )
+                                    );
+                                  }}
+                                  className="w-full h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                                />
+                              </div>
+                            ) : (
+                              <>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">
+                                    Bedel (€)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={2000000000}
+                                    step={50000}
+                                    value={cl.value ?? 0}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, Number(e.target.value));
+                                      setClauses((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, value: val } : item
+                                        )
+                                      );
+                                    }}
+                                    className="w-full h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 font-mono font-bold text-amber-300 focus:outline-none focus:border-amber-400"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-0.5">
+                                    Parametre (Maç/Gol vb.)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={10000}
+                                    value={cl.parameter ?? 0}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, Number(e.target.value));
+                                      setClauses((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, parameter: val } : item
+                                        )
+                                      );
+                                    }}
+                                    className="w-full h-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+                                  />
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* SUBTAB 1: GENERAL, INJURY, CONTRACT, CLUB BALANCE */}
       {subTab === 'general' && (

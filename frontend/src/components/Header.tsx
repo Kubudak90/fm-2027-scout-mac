@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { SaveFile, AppStatus, EditableClubItem, ManagedClubInfo, SaveEditMode } from '../types/scout';
 import { Modal, ModalHeader } from './Modal';
+import { LoanTrackerModal } from './LoanTrackerModal';
 import {
   RefreshCw,
   Star,
@@ -12,7 +13,8 @@ import {
   FolderOpen,
   ChevronDown,
   Landmark,
-  Save
+  Save,
+  ArrowLeftRight
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -44,6 +46,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [showMemoryModal, setShowMemoryModal] = useState(false);
   const [showFinanceModal, setShowFinanceModal] = useState(false);
+  const [showLoanModal, setShowLoanModal] = useState(false);
   const [editableClubs, setEditableClubs] = useState<EditableClubItem[]>([]);
   const [managedClub, setManagedClub] = useState<ManagedClubInfo | null>(null);
   const [selectedClubUid, setSelectedClubUid] = useState<number | null>(null);
@@ -57,7 +60,7 @@ export const Header: React.FC<HeaderProps> = ({
     details?: string[];
   } | null>(null);
 
-  const activeSave = saves.find((s) => s.is_active) || saves[0];
+  const activeSave = saves.find((s) => s.file_path === status?.save_info?.file_path);
   const mem = status?.memory_status;
 
   useEffect(() => {
@@ -168,7 +171,7 @@ export const Header: React.FC<HeaderProps> = ({
                 FM 2027 Scout
               </h1>
               <span className="font-mono text-[11px] font-semibold text-slate-500">
-                v1.3
+                v1.3.3
               </span>
             </div>
             <p className="text-[11px] text-slate-400 whitespace-nowrap tabular-nums mt-0.5">
@@ -178,7 +181,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {status.save_info?.game_date ? ` • ${status.save_info.game_date}` : ''}
                 </span>
               ) : (
-                'Veritabanı çözümleniyor...'
+                isLoading ? 'Veritabanı çözümleniyor...' : 'Kayıt yüklenmedi'
               )}
             </p>
           </div>
@@ -224,6 +227,7 @@ export const Header: React.FC<HeaderProps> = ({
             disabled={isLoading}
             className="w-full min-w-0 bg-transparent text-slate-200 focus:outline-none cursor-pointer font-medium truncate appearance-none"
           >
+            <option value="" disabled>Kayıt seçin</option>
             {saves.map((s) => (
               <option key={s.file_path} value={s.file_path} className="bg-slate-900 text-slate-100">
                 [{s.game_version || 'FM'}] {s.file_name} ({s.size_mb} MB)
@@ -246,6 +250,23 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Landmark className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span className={btnLabel}>Kulüp Kasası</span>
+          </button>
+        )}
+
+        {/* Loan Tracker Center Button */}
+        {status?.save_loaded && (
+          <button
+            onClick={() => setShowLoanModal(true)}
+            className={`${iconBtn} bg-sky-950/60 hover:bg-sky-900/60 border-sky-700/60 font-semibold text-sky-300`}
+            title="Kiralık Merkezi: editörle gönderdiğiniz ve resmi kiralık oyuncuları takip edip geri çağırın"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className={btnLabel}>Kiralık Merkezi</span>
+            {(status.tracked_loans_count ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-sky-400 text-slate-950 font-mono font-bold text-[10px] leading-none">
+                {status.tracked_loans_count}
+              </span>
+            )}
           </button>
         )}
 
@@ -513,6 +534,16 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </div>
         </Modal>
+      )}
+
+      {/* Loan Tracker Modal */}
+      {showLoanModal && (
+        <LoanTrackerModal
+          onClose={() => setShowLoanModal(false)}
+          onLoansChanged={() => {
+            if (onClubEdited) onClubEdited();
+          }}
+        />
       )}
     </header>
   );

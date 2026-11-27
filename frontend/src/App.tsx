@@ -50,6 +50,7 @@ export const App: React.FC = () => {
   const [modalInitialMode, setModalInitialMode] = useState<ProjectionViewMode>('current');
   const [modalOpenEditor, setModalOpenEditor] = useState<boolean>(false);
   const [activeMainTab, setActiveMainTab] = useState<'scout' | 'saves'>('scout');
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [showOnlyShortlist, setShowOnlyShortlist] = useState<boolean>(false);
   const [saveRevision, setSaveRevision] = useState<number>(0);
@@ -167,6 +168,7 @@ export const App: React.FC = () => {
 
   // Switch save file
   const handleSelectSave = async (filePath: string, switchToScout: boolean = false) => {
+    setSelectionError(null);
     setIsLoading(true);
     try {
       const res = await fetch('/api/saves/load', {
@@ -184,7 +186,7 @@ export const App: React.FC = () => {
         setActiveMainTab('scout');
       }
     } catch (e) {
-      console.error('Load save error:', e);
+      setSelectionError(e instanceof Error ? e.message : 'Kayıt yüklenemedi.');
       throw e;
     } finally {
       setIsLoading(false);
@@ -192,6 +194,7 @@ export const App: React.FC = () => {
   };
 
   const handleRefreshAll = async () => {
+    setSelectionError(null);
     await fetchStatus();
     await fetchSaves();
   };
@@ -263,7 +266,7 @@ export const App: React.FC = () => {
     });
   };
 
-  const effectiveLoading = isLoading || Boolean(status?.is_loading) || !status?.save_loaded;
+  const effectiveLoading = isLoading || Boolean(status?.is_loading) || status === null;
 
   return (
     <div className="flex flex-col h-screen w-screen turf text-slate-100 overflow-hidden font-sans">
@@ -273,7 +276,7 @@ export const App: React.FC = () => {
         saves={saves}
         activeMainTab={activeMainTab}
         onChangeMainTab={setActiveMainTab}
-        onSelectSave={(p) => handleSelectSave(p, false)}
+        onSelectSave={(p) => handleSelectSave(p, false).catch(() => {})}
         onToggleAutoWatch={handleToggleAutoWatch}
         shortlistCount={shortlist.length}
         showOnlyShortlist={showOnlyShortlist}
@@ -287,6 +290,13 @@ export const App: React.FC = () => {
         }}
         isLoading={effectiveLoading}
       />
+
+      {(selectionError || status?.load_error) && (
+        <div role="alert" className="bg-rose-950 text-rose-200 px-4 py-2 text-sm">
+          {selectionError || status?.load_error}
+          <button className="ml-3 underline" onClick={() => setActiveMainTab('saves')}>Kayıt seç</button>
+        </div>
+      )}
 
       {activeMainTab === 'saves' ? (
         <SaveLoaderTab
@@ -337,7 +347,9 @@ export const App: React.FC = () => {
       {/* Player Detail Modal */}
       {selectedPlayer && (
         <PlayerDetailModal
+          defaultLoanEnd={status?.save_info?.default_loan_end ?? ''}
           player={selectedPlayer}
+          managedClub={status?.managed_club ?? null}
           initialViewMode={modalInitialMode}
           initialOpenEditor={modalOpenEditor}
           onClose={() => {
