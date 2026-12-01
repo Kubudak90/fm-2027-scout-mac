@@ -51,12 +51,18 @@ class SavePathTests(unittest.TestCase):
 
 class SquadArrayTests(unittest.TestCase):
     @staticmethod
-    def squad_array(*players):
-        return (
-            struct.pack("<H", len(players))
-            + struct.pack(f"<{len(players)}I", *players)
-            + struct.pack("<III", players[0], players[-1], 0)
+    def squad_array(*players, team_id=None, prefix=b""):
+        trailer = (
+            struct.pack("<III", players[0], players[-1], 0)
             + TEAM_ARRAY_TRAILER_SIG
+        )
+        if team_id is not None:
+            trailer += b"\x24\x01\x00\x00\x00" + (b"\x00" * 10) + struct.pack("<I", team_id)
+        return (
+            prefix
+            + struct.pack("<H", len(players))
+            + struct.pack(f"<{len(players)}I", *players)
+            + trailer
         )
 
     def test_finds_array_even_with_one_missing_selector(self):
@@ -67,6 +73,54 @@ class SquadArrayTests(unittest.TestCase):
         data = b"\x00" * 16 + self.squad_array(21, 22) + self.squad_array(21, 32)
         with self.assertRaisesRegex(ValueError, "birden fazla"):
             locate_team_squad_array(data, [21], 16, len(data))
+
+    def test_ignores_cnt_255_garbage_superset_sharing_same_array_end(self):
+        # Put a real 3-player squad array preceded by a previous team's 0xFFFFFFFF/0x00000000 bytes
+        # with a coincidental `u16 = 255` (`\xff\x00`) sitting at `arr_end - 255 * 4 - 2`.
+        real = self.squad_array(21, 22, 23, prefix=b"\xff\xff\xff\xff")
+        pad_between = (255 - 3) * 4 - 6  # bytes between fake cnt=255 and real's prefix
+        noise = (b"\xff\xff\xff\xff\x00\x00\x00\x00" * ((pad_between // 8) + 1))[:pad_between]
+        data = b"\x00" * 16 + struct.pack("<H", 255) + noise + real
+        real_start = 16 + 2 + len(noise) + 4 + 2
+        self.assertEqual(
+            locate_team_squad_array(data, [21, 22, 23], 16, len(data), max_selector=5000),
+            (real_start, 3, [21, 22, 23]),
+        )
+
+    def test_finds_heavily_orphaned_squad_below_seventy_percent_overlap(self):
+        # 10 players belong to the team, 5 are orphaned (including the first 4 selectors!)
+        orphaned = [101, 102, 103, 104, 105]
+        present = [201, 202, 203, 204, 205]
+        data = b"\x00" * 16 + self.squad_array(*present, prefix=b"\xff\xff\xff\xff")
+        self.assertEqual(
+            locate_team_squad_array(data, orphaned + present, 16, len(data), max_selector=5000),
+            (22, 5, present),
+        )
+
+    def test_team_id_trailer_disambiguates_shared_single_player(self):
+        first = self.squad_array(21, 22, team_id=1462, prefix=b"\xff\xff\xff\xff")
+        second = self.squad_array(21, 32, team_id=1463, prefix=b"\xff\xff\xff\xff")
+        data = b"\x00" * 16 + first + second
+        with self.assertRaisesRegex(ValueError, "birden fazla"):
+            locate_team_squad_array(data, [21], 16, len(data))
+        self.assertEqual(
+            locate_team_squad_array(data, [21], 16, len(data), team_id=1463, max_selector=5000),
+            (16 + len(first) + 6, 2, [21, 32]),
+        )
+
+    def test_team_id_locates_empty_squad_array(self):
+        trailer = (
+            struct.pack("<III", 0xFFFFFFFF, 0xFFFFFFFF, 0)
+            + TEAM_ARRAY_TRAILER_SIG
+            + b"\x24\x01\x00\x00\x00"
+            + (b"\x00" * 10)
+            + struct.pack("<I", 71320)
+        )
+        data = b"\x00" * 16 + b"\xff\xff\xff\xff" + struct.pack("<H", 0) + trailer
+        self.assertEqual(
+            locate_team_squad_array(data, [], 16, len(data), team_id=71320, max_selector=5000),
+            (22, 0, []),
+        )
 
 
 class LoanRecordTests(unittest.TestCase):

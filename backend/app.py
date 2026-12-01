@@ -153,6 +153,7 @@ def get_status():
         "save_info": save_mgr.current_save_info,
         "managed_club": save_mgr.managed_club,
         "tracked_loans_count": len(save_mgr.tracked_loans),
+        "missing_squad_count": len(save_mgr.missing_squad_uids),
         "total_players": len(save_mgr.players),
         "auto_watch": save_mgr.auto_watch_enabled,
         "memory_status": mem_status

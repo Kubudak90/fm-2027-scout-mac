@@ -584,59 +584,172 @@ def resolve_target_save_path(source_path: str, save_mode: str) -> Tuple[str, Opt
     return str(candidate), None
 
 
+def _matches_team_id_trailer(
+    game_db: bytes, arr_end: int, hi: int, team_id: Optional[int]
+) -> bool:
+    """Checks FM26/FM27's team record trailer (`10 zero bytes + u32 team_id` at `arr_end + 28..42`)."""
+    if team_id is None or arr_end + 42 > hi:
+        return False
+    return (
+        game_db[arr_end + 28 : arr_end + 38] == b"\x00" * 10
+        and struct.unpack_from("<I", game_db, arr_end + 38)[0] == team_id
+    )
+
+
+def _best_array_for_end(
+    game_db: bytes,
+    arr_end: int,
+    sel_set: set[int],
+    sel_upper: int,
+    allow_empty: bool = False,
+) -> Optional[Tuple[int, int, int, int, List[int]]]:
+    """
+    Finds the single best valid `<u16 count> [count * u32 selectors]` slice ending at `arr_end`.
+    Returns `(ov, pre4_ff, arr_start, cnt, vals)` or `None`.
+    Validating element ranges & uniqueness eliminates `cnt = 255` garbage supersets
+    reaching back into the preceding team record.
+    """
+    best: Optional[Tuple[Tuple[int, int, int], int, int, List[int]]] = None
+    c_start = 0 if allow_empty else 1
+    for cnt in range(c_start, 261):
+        arr_start = arr_end - cnt * 4
+        if arr_start < 6:
+            break
+        if struct.unpack_from("<H", game_db, arr_start - 2)[0] != cnt:
+            continue
+        vals = list(struct.unpack_from(f"<{cnt}I", game_db, arr_start)) if cnt else []
+        if cnt > 0 and (
+            any(v == 0 or v > sel_upper for v in vals) or len(set(vals)) != cnt
+        ):
+            continue
+        pre4_ff = 1 if game_db[arr_start - 6 : arr_start - 2] == b"\xff\xff\xff\xff" else 0
+        ov = len(sel_set & set(vals)) if cnt else 0
+        key = (ov, pre4_ff, -cnt if ov > 0 else cnt)
+        if best is None or key > best[0]:
+            best = (key, arr_start, cnt, vals)
+    if best is None:
+        return None
+    (ov, pre4_ff, _), arr_start, cnt, vals = best
+    return ov, pre4_ff, arr_start, cnt, vals
+
+
 def locate_team_squad_array(
     game_db: bytes,
     team_selectors: List[int],
     search_start: int,
     search_end: int,
+    *,
+    team_id: Optional[int] = None,
+    max_selector: Optional[int] = None,
 ) -> Tuple[int, int, List[int]]:
     """
     Deterministically locates a team's squad selector array in `game_db` before `name_pools`.
     Format: <u16 count> [count * u32 selectors] <u32 cap> <u32 vcap> <4B flags> <11B trailer sig>.
     """
-    if not team_selectors:
+    if not team_selectors and team_id is None:
         raise ValueError("Kadro tablosu konumu için takımda en az 1 oyuncu bulunmalıdır.")
 
     sel_set = set(team_selectors)
-    sample_sels = team_selectors[: min(4, len(team_selectors))]
+    sel_upper = max_selector if max_selector is not None else 0x0FFFFFFF
     lo = max(6, search_start)
     hi = min(len(game_db), search_end)
+
+    # Fast, exact path when `team_id` is known (handles heavily orphaned squads & inactive-league teams)
+    if team_id is not None and hi >= lo + 42:
+        pat = b"\x00" * 10 + struct.pack("<I", team_id)
+        tid_hits: List[Tuple[int, int, int, int, List[int]]] = []
+        pos = game_db.find(pat, lo + 28, hi)
+        while pos >= 0:
+            arr_end = pos - 28
+            if (
+                arr_end >= lo
+                and arr_end + 42 <= hi
+                and game_db[arr_end + 12 : arr_end + 18] == b"\xff\xff\xff\xff\xff\x00"
+            ):
+                cand = _best_array_for_end(
+                    game_db, arr_end, sel_set, sel_upper, allow_empty=True
+                )
+                if cand is not None:
+                    ov, pre4_ff, arr_start, cnt, vals = cand
+                    if (sel_set and ov >= 1) or (not sel_set and pre4_ff == 1):
+                        tid_hits.append((ov, pre4_ff, arr_start, cnt, vals))
+            pos = game_db.find(pat, pos + 1, hi)
+
+        if len(tid_hits) == 1:
+            ov, pre4_ff, arr_start, cnt, vals = tid_hits[0]
+            if not sel_set or ov >= min(2, len(sel_set)) or pre4_ff == 1:
+                return arr_start, cnt, vals
+        elif len(tid_hits) > 1:
+            tid_hits.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            if tid_hits[0][0] > tid_hits[1][0]:
+                return tid_hits[0][2], tid_hits[0][3], tid_hits[0][4]
+
+    if not team_selectors:
+        raise ValueError("Kadro tablosu konumu için takımda en az 1 oyuncu bulunmalıdır.")
+
+    # Evenly spaced selector samples so contiguous orphaned players cannot hide the array
+    n_sels = len(team_selectors)
+    if n_sels <= 12:
+        sample_sels = list(team_selectors)
+    else:
+        step = n_sels / 12.0
+        sample_sels = [team_selectors[int(i * step)] for i in range(12)]
+
     min_overlap = 1 if len(sel_set) == 1 else max(2, int(len(sel_set) * 0.7))
-    best: Optional[Tuple[int, int, int, List[int]]] = None
-    ambiguous = False
+    candidates_by_end: Dict[int, Tuple[int, int, int, int, List[int]]] = {}
+    visited_ends: set[int] = set()
+    trailer_sig = b"\xff\xff\xff\xff\xff\x00"
 
     for sample_sel in sample_sels:
         needle = struct.pack("<I", sample_sel)
         pos = game_db.find(needle, lo, hi)
         while pos >= 0:
-            for k in range(0, 260):
-                arr_start = pos - k * 4
-                if arr_start < 6:
-                    break
-                cnt = struct.unpack_from("<H", game_db, arr_start - 2)[0]
-                if not (k < cnt <= 260):
-                    continue
-                arr_end = arr_start + cnt * 4
-                if arr_end + 23 > hi:
-                    continue
-                if game_db[arr_end + 12 : arr_end + 18] != b"\xff\xff\xff\xff\xff\x00":
-                    continue
-                if not (15 <= game_db[arr_end + 21] <= 100) or (game_db[arr_end + 22] & 0x0f) != 0x0f:
-                    continue
-                vals = list(struct.unpack_from(f"<{cnt}I", game_db, arr_start))
-                ov = len(sel_set & set(vals))
-                if ov >= min_overlap:
-                    if best is None or ov > best[0]:
-                        best = (ov, arr_start, cnt, vals)
-                        ambiguous = False
-                    elif ov == best[0] and arr_start != best[1]:
-                        ambiguous = True
+            sig_hi = min(hi - 5, pos + 260 * 4 + 18)
+            tsig = game_db.find(trailer_sig, pos + 16, sig_hi)
+            while tsig >= 0:
+                arr_end = tsig - 12
+                if arr_end > pos and (arr_end - pos) % 4 == 0 and arr_end + 23 <= hi:
+                    if arr_end not in visited_ends:
+                        tid_match = 1 if _matches_team_id_trailer(game_db, arr_end, hi, team_id) else 0
+                        trailer_ok = (15 <= game_db[arr_end + 21] <= 100) and (
+                            (game_db[arr_end + 22] & 0x0F) == 0x0F or tid_match == 1
+                        )
+                        if trailer_ok:
+                            visited_ends.add(arr_end)
+                            cand = _best_array_for_end(game_db, arr_end, sel_set, sel_upper)
+                            if cand is not None:
+                                ov, _pre4_ff, arr_start, cnt, vals = cand
+                                high_precision_orphan_match = (
+                                    len(sel_set) >= 4
+                                    and cnt > 0
+                                    and ov >= max(2, int(len(sel_set) * 0.4))
+                                    and (ov / cnt) >= 0.75
+                                )
+                                if (
+                                    ov >= min_overlap
+                                    or (tid_match == 1 and ov >= 1)
+                                    or high_precision_orphan_match
+                                ):
+                                    candidates_by_end[arr_end] = (tid_match, ov, arr_start, cnt, vals)
+                tsig = game_db.find(trailer_sig, tsig + 1, sig_hi)
             pos = game_db.find(needle, pos + 1, hi)
+
+    best_score: Optional[Tuple[int, int]] = None
+    best_match: Optional[Tuple[int, int, List[int]]] = None
+    ambiguous = False
+    for tid_match, ov, arr_start, cnt, vals in candidates_by_end.values():
+        score = (tid_match, ov)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_match = (arr_start, cnt, vals)
+            ambiguous = False
+        elif score == best_score:
+            ambiguous = True
 
     if ambiguous:
         raise ValueError("Oyuncu seçicileri birden fazla kadro dizisiyle eşleşiyor.")
-    if best is not None:
-        return best[1], best[2], best[3]
+    if best_match is not None:
+        return best_match
 
     raise ValueError("Kulübün kadro dizisi veritabanında konumlandırılamadı.")
 
@@ -1051,6 +1164,7 @@ def apply_save_edits(
     healed_return_date: Optional[date] = None
     balance_deltas: Dict[int, int] = {}
     tactics_ops: List[Tuple[int, int, Optional[int]]] = []
+    recall_parent_repair_uids: List[int] = []
 
     # ------------------------------------------------------------------
     # 1. Player Edits
@@ -1318,6 +1432,8 @@ def apply_save_edits(
                                 applied_changes.append(
                                     f"Kiralık Bitiş Tarihi: {old_lend} → {target_lend}"
                                 )
+                            if player_edits.get("recall_loan"):
+                                recall_parent_repair_uids.append(player_uid)
 
         # Heal Active Injury (Fixed-size 1-day recovery across `game_db` + `injury_manager`)
         if player_edits.get("heal_injury"):
@@ -1397,6 +1513,7 @@ def apply_save_edits(
                 if old_lend != target_recall_date:
                     encode_fm_date_into(game_db_buf, lend_pos, target_recall_date)
                     applied_changes.append(f"Kiralık dönüş tarihi 1 güne çekildi (UID {r_uid}: {target_recall_date})")
+                recall_parent_repair_uids.append(r_uid)
 
     # ------------------------------------------------------------------
     # 2. Club Transfers, 1-to-1 Swaps & Native Loans / Recalls (High offsets first!)
@@ -1405,7 +1522,10 @@ def apply_save_edits(
     player_splices: List[Tuple[int, int, bytes]] = []  # (start_off, end_off, replacement_bytes) inside high player_records
 
     expected_loans: Dict[int, Tuple[int, int, date]] = {}
-    if transfers or squad_repairs:
+    expected_loan_squads: List[Tuple[int, int, int, int]] = []  # (p_uid, p_sel, parent_club_uid, dst_team_id)
+    effective_squad_repairs = list(dict.fromkeys([*(squad_repairs or ()), *recall_parent_repair_uids]))
+    max_selector = (max(player_records.pindexes) + 1) if player_records.pindexes else None
+    if transfers or effective_squad_repairs:
         # Build quick team_id -> list[selector] index from orig_game_db once
         selectors_by_team: Dict[int, List[int]] = {}
         for idx_p, roff in enumerate(player_records.record_offsets):
@@ -1418,15 +1538,17 @@ def apply_save_edits(
         def _get_orig_team_array(tid: int) -> Optional[Tuple[int, int, List[int]]]:
             if tid not in orig_team_arrays:
                 sels_for_tid = selectors_by_team.get(tid, [])
-                if not sels_for_tid:
+                try:
+                    orig_team_arrays[tid] = locate_team_squad_array(
+                        orig_game_db,
+                        sels_for_tid,
+                        1_000_000,
+                        name_pools.end_offset,
+                        team_id=tid,
+                        max_selector=max_selector,
+                    )
+                except ValueError:
                     orig_team_arrays[tid] = None
-                else:
-                    try:
-                        orig_team_arrays[tid] = locate_team_squad_array(
-                            orig_game_db, sels_for_tid, 1_000_000, name_pools.end_offset
-                        )
-                    except ValueError:
-                        orig_team_arrays[tid] = None
             return orig_team_arrays[tid]
 
         def _team_currently_contains(tid: int, sel: int) -> bool:
@@ -1444,13 +1566,26 @@ def apply_save_edits(
             own = [t.team_id for t in c_obj.teams if not t.is_affiliate]
             return own if own else [t.team_id for t in c_obj.teams]
 
+        def _club_all_team_ids(c_uid: Optional[int]) -> List[int]:
+            if c_uid is None:
+                return []
+            c_obj = club_index.club_by_uid.get(c_uid)
+            if c_obj is None:
+                return []
+            return [t.team_id for t in c_obj.teams]
+
         def _ensure_team_mutation(tid: int) -> Dict[str, Any]:
             if tid not in team_squad_edits:
                 sels_for_tid = selectors_by_team.get(tid, [])
                 orig_arr = _get_orig_team_array(tid)
                 if orig_arr is None:
                     arr_start, orig_cnt, vals = locate_team_squad_array(
-                        orig_game_db, sels_for_tid, 1_000_000, name_pools.end_offset
+                        orig_game_db,
+                        sels_for_tid,
+                        1_000_000,
+                        name_pools.end_offset,
+                        team_id=tid,
+                        max_selector=max_selector,
                     )
                 else:
                     arr_start, orig_cnt, vals = orig_arr
@@ -1608,7 +1743,7 @@ def apply_save_edits(
 
                 # FM invariant: a loaned-out player MUST stay in his parent club's team squad array
                 # so that when the loan expires in-game, FM's squad screen still lists him at the parent club.
-                if not any(_team_currently_contains(t_own, p_sel) for t_own in _club_own_team_ids(src_club_uid)):
+                if not any(_team_currently_contains(t_own, p_sel) for t_own in _club_all_team_ids(src_club_uid)):
                     src_mut = _ensure_team_mutation(src_team_id)
                     if p_sel not in src_mut["vals"]:
                         src_mut["vals"].append(p_sel)
@@ -1616,6 +1751,7 @@ def apply_save_edits(
                 dst_mut = _ensure_team_mutation(dst_team_id)
                 if p_sel not in dst_mut["vals"]:
                     dst_mut["vals"].append(p_sel)
+                expected_loan_squads.append((p_uid, p_sel, src_club_uid, dst_team_id))
                 tactics_ops.append((src_team_id, p_sel, None))
 
                 applied_changes.append(
@@ -1633,7 +1769,7 @@ def apply_save_edits(
                 # Prefer whichever parent-club team squad array already holds `p_sel` (e.g. U19/Reserve or First Team)
                 if not _team_currently_contains(parent_tid, p_sel):
                     existing_parent_tid = next(
-                        (t_own for t_own in _club_own_team_ids(dst_club_uid) if _team_currently_contains(t_own, p_sel)),
+                        (t_own for t_own in _club_all_team_ids(dst_club_uid) if _team_currently_contains(t_own, p_sel)),
                         None,
                     )
                     if existing_parent_tid is not None:
@@ -1711,7 +1847,7 @@ def apply_save_edits(
                     encode_fm_date_into(
                         game_db_buf, loan_blk_off + contract_layout.tail_end_offset, clock - timedelta(days=1)
                     )
-                parent_teams_to_clean = set(_club_own_team_ids(ct_old_club_uid))
+                parent_teams_to_clean = set(_club_all_team_ids(ct_old_club_uid))
                 if ct_old_team_id:
                     parent_teams_to_clean.add(ct_old_team_id)
                 for pt_id in parent_teams_to_clean:
@@ -1793,7 +1929,7 @@ def apply_save_edits(
                         encode_fm_date_into(
                             game_db_buf, s_loan_blk + contract_layout.tail_end_offset, clock - timedelta(days=1)
                         )
-                    s_parent_teams = set(_club_own_team_ids(s_old_cuid))
+                    s_parent_teams = set(_club_all_team_ids(s_old_cuid))
                     if s_old_tid:
                         s_parent_teams.add(s_old_tid)
                     for sp_tid in s_parent_teams:
@@ -1819,9 +1955,9 @@ def apply_save_edits(
                     balance_deltas[receive_cuid] = balance_deltas.get(receive_cuid, 0) + fee
 
         # Repair orphaned players whose `player.team_id` (or parent club while on loan) is missing their selector
-        if squad_repairs:
+        if effective_squad_repairs:
             person_dec_lazy = None
-            for rep_uid in dict.fromkeys(int(u) for u in squad_repairs):
+            for rep_uid in effective_squad_repairs:
                 pos_i = player_records.position_by_uid.get(rep_uid)
                 if pos_i is None:
                     continue
@@ -1867,11 +2003,14 @@ def apply_save_edits(
                         if in_eff is not None and in_eff[0] is not None and in_eff[0] != cur_cuid:
                             p_cuid = in_eff[0]
                             p_tid = in_eff[2]
+                            all_parent_tids = _club_all_team_ids(p_cuid)
                             own_tids = _club_own_team_ids(p_cuid)
-                            if not any(_team_currently_contains(ot, p_sel) for ot in own_tids):
+                            if not any(_team_currently_contains(ot, p_sel) for ot in all_parent_tids):
                                 target_ptid = p_tid if p_tid in own_tids and selectors_by_team.get(p_tid) else (
                                     next((ot for ot in own_tids if selectors_by_team.get(ot)), None)
                                 )
+                                if target_ptid is None and own_tids:
+                                    target_ptid = own_tids[0]
                                 if target_ptid is not None:
                                     p_mut = _ensure_team_mutation(target_ptid)
                                     if p_sel not in p_mut["vals"]:
@@ -1977,7 +2116,40 @@ def apply_save_edits(
             "elapsed_seconds": round(time.time() - t0, 2),
         }
 
-    modified_sections[GAME_DB_SECTION] = bytes(game_db_buf)
+    final_game_db = bytes(game_db_buf)
+
+    # Post-resize structural check: every newly loaned-out player MUST remain in a parent club squad array
+    # and appear in the borrowing team's squad array so FM returns them visibly when the loan expires.
+    if expected_loan_squads:
+        size_delta = len(final_game_db) - len(orig_game_db)
+        post_search_hi = min(len(final_game_db), name_pools.end_offset + max(0, size_delta) + 4096)
+        for _l_uid, l_sel, l_parent_cuid, l_dst_tid in expected_loan_squads:
+            dst_sels = list(selectors_by_team.get(l_dst_tid, []))
+            if l_sel not in dst_sels:
+                dst_sels.append(l_sel)
+            _, _, dst_vals = locate_team_squad_array(
+                final_game_db, dst_sels, 1_000_000, post_search_hi,
+                team_id=l_dst_tid, max_selector=max_selector,
+            )
+            if l_sel not in dst_vals:
+                raise ValueError("Kiralık oyuncu hedef kulüp kadro dizisinde doğrulanamadı. Değişiklikler kaydedilmedi.")
+            parent_ok = False
+            for p_tid_chk in _club_all_team_ids(l_parent_cuid):
+                p_sels_chk = selectors_by_team.get(p_tid_chk, [])
+                try:
+                    _, _, p_vals_chk = locate_team_squad_array(
+                        final_game_db, p_sels_chk, 1_000_000, post_search_hi,
+                        team_id=p_tid_chk, max_selector=max_selector,
+                    )
+                    if l_sel in p_vals_chk:
+                        parent_ok = True
+                        break
+                except ValueError:
+                    continue
+            if not parent_ok:
+                raise ValueError("Kiralık oyuncu ana kulüp kadro dizisinde doğrulanamadı. Değişiklikler kaydedilmedi.")
+
+    modified_sections[GAME_DB_SECTION] = final_game_db
 
     # ------------------------------------------------------------------
     # 5. Clean Departed Managed-Club Selectors from `tactics_man`

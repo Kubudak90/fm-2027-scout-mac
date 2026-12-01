@@ -258,6 +258,7 @@ export interface AppStatus {
   save_info: SaveInfo | null;
   managed_club?: ManagedClubInfo | null;
   tracked_loans_count?: number;
+  missing_squad_count?: number;
   total_players: number;
   auto_watch: boolean;
   memory_status: {

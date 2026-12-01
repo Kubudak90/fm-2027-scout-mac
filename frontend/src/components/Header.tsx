@@ -257,15 +257,33 @@ export const Header: React.FC<HeaderProps> = ({
         {status?.save_loaded && (
           <button
             onClick={() => setShowLoanModal(true)}
-            className={`${iconBtn} bg-sky-950/60 hover:bg-sky-900/60 border-sky-700/60 font-semibold text-sky-300`}
-            title="Kiralık Merkezi: editörle gönderdiğiniz ve resmi kiralık oyuncuları takip edip geri çağırın"
+            className={`${iconBtn} font-semibold ${
+              (status.missing_squad_count ?? 0) > 0
+                ? 'bg-amber-950/75 hover:bg-amber-900/70 border-amber-500/80 text-amber-200'
+                : 'bg-sky-950/60 hover:bg-sky-900/60 border-sky-700/60 text-sky-300'
+            }`}
+            title={
+              (status.missing_squad_count ?? 0) > 0
+                ? `Kadro dizisinde eksik ${status.missing_squad_count} oyuncu algılandı! Kiralık Merkezini açıp tek tıkla onarabilirsiniz.`
+                : 'Kiralık Merkezi: editörle gönderdiğiniz ve resmi kiralık oyuncuları takip edip geri çağırın'
+            }
           >
-            <ArrowLeftRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <ArrowLeftRight
+              className={`w-3.5 h-3.5 shrink-0 ${
+                (status.missing_squad_count ?? 0) > 0 ? 'text-amber-400' : 'text-sky-400'
+              }`}
+            />
             <span className={btnLabel}>Kiralık Merkezi</span>
-            {(status.tracked_loans_count ?? 0) > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-sky-400 text-slate-950 font-mono font-bold text-[10px] leading-none">
-                {status.tracked_loans_count}
+            {(status.missing_squad_count ?? 0) > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-mono font-bold text-[10px] leading-none">
+                !{status.missing_squad_count}
               </span>
+            ) : (
+              (status.tracked_loans_count ?? 0) > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-sky-400 text-slate-950 font-mono font-bold text-[10px] leading-none">
+                  {status.tracked_loans_count}
+                </span>
+              )
             )}
           </button>
         )}

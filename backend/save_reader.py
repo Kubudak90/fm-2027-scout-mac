@@ -420,6 +420,7 @@ class SaveManager:
 
                             if relevant_club_uids and precs_ref.record_offsets:
                                 search_hi = precs_ref.record_offsets[0]
+                                max_sel_ref = (max(precs_ref.pindexes) + 1) if precs_ref.pindexes else None
                                 sels_by_tid: Dict[int, List[int]] = {}
                                 for idx_pr, r_off in enumerate(precs_ref.record_offsets):
                                     tid_v = struct.unpack_from("<I", game_db, r_off + p_layout_ref.team_id_offset)[0]
@@ -431,14 +432,18 @@ class SaveManager:
                                 def _get_arr_set(tid_q: int) -> Optional[Set[int]]:
                                     if tid_q not in arr_by_tid:
                                         ts = sels_by_tid.get(tid_q, [])
-                                        if not ts:
+                                        try:
+                                            _, _, vs = locate_team_squad_array(
+                                                game_db,
+                                                ts,
+                                                1_000_000,
+                                                search_hi,
+                                                team_id=tid_q,
+                                                max_selector=max_sel_ref,
+                                            )
+                                            arr_by_tid[tid_q] = set(vs)
+                                        except Exception:
                                             arr_by_tid[tid_q] = None
-                                        else:
-                                            try:
-                                                _, _, vs = locate_team_squad_array(game_db, ts, 1_000_000, search_hi)
-                                                arr_by_tid[tid_q] = set(vs)
-                                            except Exception:
-                                                arr_by_tid[tid_q] = None
                                     return arr_by_tid[tid_q]
 
                                 club_union_sels: Dict[int, Set[int]] = {}
@@ -448,8 +453,6 @@ class SaveManager:
                                         continue
                                     u_sels: Set[int] = set()
                                     for t_obj in c_obj.teams:
-                                        if t_obj.is_affiliate:
-                                            continue
                                         aset = _get_arr_set(t_obj.team_id)
                                         if aset is not None:
                                             u_sels |= aset

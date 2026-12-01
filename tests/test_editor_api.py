@@ -140,3 +140,9 @@ class EditorApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.edit.call_args.kwargs["player_edits"], {
             **edits, "recall_loan": False, "heal_injury": False,
         })
+
+    async def test_status_reports_missing_squad_count(self):
+        self.manager.missing_squad_uids = {1, 4}
+        response = await self.client.get("/api/status")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["missing_squad_count"], 2)

@@ -245,6 +245,14 @@ export const PlayerTable: React.FC<PlayerTableProps> = ({
                         </button>
                       </div>
                       <div className="flex items-center gap-1 mt-1 overflow-hidden">
+                        {p.needs_squad_repair && (
+                          <span
+                            title="Oyuncu kulübün kadro dizisinde eksik — oyun içi kadroda görünmez. Düzenle veya Kiralık Merkezinden onarın."
+                            className="px-1.5 py-0.5 rounded text-[9px] leading-none font-bold border bg-amber-950/90 text-amber-300 border-amber-600/80 shrink-0"
+                          >
+                            Kadro Eksik
+                          </span>
+                        )}
                         {p.on_loan && (
                           <span
                             title={`Kiralık • Asıl Kulüp: ${p.loan_info?.parent_club_name || 'Bilinmiyor'} (Bitiş: ${p.loan_info?.loan_end || '?'})`}
